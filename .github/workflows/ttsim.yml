@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Tenstorrent device regression
+on:
+  workflow_call:
+  workflow_dispatch:
+jobs:
+  wormhole:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.51.0
+      - name: Install build and regression dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ninja-build pkg-config python3-venv python3-pip python3-yaml python3-pexpect libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev libjson-c-dev libcmocka-dev zlib1g-dev
+      - name: Initialize pinned sources
+        run: just dev-ttsim-sources
+      - name: Build the model, PCI server and launcher
+        run: |
+          just build-ttsim
+          just build-ttsim-qemu
+          just build-cosim
+      - name: Verify verdict parser and vfio-user transport
+        run: |
+          just test-ttsim-unit
+          just test-ttsim-transport
+      - name: Build the independent tt-kmd guest
+        run: sudo --preserve-env=PATH just build-ttsim-image
+      - name: Verify computation and repeated session cleanup
+        run: |
+          sudo --preserve-env=PATH just test-ttsim artifacts/ttsim/first
+          sudo --preserve-env=PATH just test-ttsim artifacts/ttsim/second
+      - name: Retain numerical results and lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ttsim-regression-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/ttsim/
+            build/logs/
+            build/images/ubuntu/24.04/x86_64/ttsim/1.17.0/manifest.json
+            build/images/ubuntu/24.04/x86_64/ttsim/build-*/logs/
+          if-no-files-found: warn

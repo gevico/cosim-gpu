@@ -297,3 +297,21 @@ Topology and Runtime:
   description: >-
     YAML topology loading and validation, session planning, Rust process
     supervision and reusable vHost, device, machine and cluster configurations.
+
+Tenstorrent Backend:
+  status: maintained
+  maintainers:
+    - zevorn
+    - fengyuanyu1
+  files:
+    - resources/device_simulators/ttsim/
+    - resources/images/recipes/ubuntu/24.04/x86_64/ttsim/
+    - tests/ttsim/
+    - scripts/ci/run_ttsim.py
+    - scripts/ci/test_ttsim.py
+  files-regex:
+    - ^third_party/ttsim$
+    - ^third_party/tt-kmd$
+    - ^third_party/ttsim-qemu$
+  description: >-
+    Wormhole model, QEMU PCI integration, tt-kmd image and device arithmetic regression.

@@ -28,6 +28,7 @@ jobs:
     outputs:
       recipes: ${{ steps.plan.outputs.recipes }}
       regression: ${{ steps.plan.outputs.regression }}
+      ttsim: ${{ steps.plan.outputs.ttsim }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,6 +79,9 @@ jobs:
               profile = Path("resources/images/recipes") / recipe / "regression.toml"
               if not profile.is_file():
                   raise ValueError(f"recipe requires regression.toml: {recipe}")
+          tt_selected = {r for r in selected if r.split("/")[3] == "ttsim"}
+          selected -= tt_selected
+          print("ttsim=" + json.dumps(bool(tt_selected)))
           print("regression=" + json.dumps(bool(selected)))
           print("recipes=" + json.dumps(sorted(selected), separators=(",", ":")))
           PYCODE
@@ -170,10 +174,15 @@ jobs:
     with:
       recipe: ${{ matrix.recipe }}
 
+  ttsim:
+    needs: changes
+    if: needs.changes.outputs.ttsim == 'true'
+    uses: ./.github/workflows/ttsim.yml
+
   regression:
     name: ROCm regression gate
     if: always()
-    needs: [changes, recipes, build-gem5]
+    needs: [changes, recipes, build-gem5, ttsim]
     runs-on: ubuntu-24.04
     steps:
       - name: Require successful checks

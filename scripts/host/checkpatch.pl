@@ -1480,6 +1480,9 @@ sub process_start_of_file {
 sub process_end_of_file {
 	my $fileinfo = shift;
 
+	# Gitlinks keep their license in the external repository.
+	return if defined($fileinfo->{mode}) && $fileinfo->{mode} == 0160000;
+
 	if ($fileinfo->{action} eq "new" &&
 	    !exists $fileinfo->{facts}->{sawspdx}) {
 		if ($fileinfo->{filenew} =~

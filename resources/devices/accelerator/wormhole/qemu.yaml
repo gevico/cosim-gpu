@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+templates:
+  wormhole:
+    kind: qemu-device
+    runtime:
+      binary: resources/device_simulators/ttsim/run.py
+    args:
+      device:
+        driver: ttsim
+        lib: build/ttsim/x86_64/Release/libttsim.so
+        bar0-size: 536870912
+        bar4-size: 33554432

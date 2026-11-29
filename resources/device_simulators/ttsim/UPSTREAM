@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+QEMU model: https://github.com/tenstorrent/ttsim-qemu
+Commit: aa112ebe16f9c4ef68a838fa24fec04090018a28
+License: GPL-2.0-or-later (upstream model).
+Applied to project QEMU 5d7591837b4b8f1073de5bd2f5a8797a76229520.

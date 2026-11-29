@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - vhosts/qemu.yaml
+  - devices/accelerator/wormhole/qemu.yaml
+machines:
+  - id: m0
+    vhost:
+      use: vhost-x86
+      accel: tcg
+      cpu: qemu64
+      memory: 128M
+      cpus: 1
+      args: [-S, -nodefaults]
+    devices:
+      - use: wormhole

@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 2
+[base]
+url = "https://cloud-images.ubuntu.com/releases/noble/release-20260826/ubuntu-24.04-server-cloudimg-amd64.img"
+sha256 = "d0fe84bb5f80853425fa6be28e2c106f30104c3cfe8611933f2e65c9b63f0e30"
+format = "qcow2"
+[provision]
+image_name = "cosim-ttsim-wormhole"
+disk_size = "12000M"
+disk_format = "qcow2"
+cpus = 2
+memory_mb = 3072
+ssh_username = "ubuntu"
+accelerator = "kvm"
+machine_type = "q35"
+cpu_model = "host"
+playbook = "provision.yml"
+[provision.variables]
+kernel_release = "6.8.0-139-generic"
+kernel_version = "6.8.0-139.139"
+tt_kmd_commit = "bfdd0333462c38e05c360386734d56c9f822bcf1"
+[provision.files]
+tt_kmd_source = "build/ttsim/tt-kmd.tar"
+smoke_source = "tests/ttsim/brisc_add.c"
+uapi_header = "third_party/tt-kmd/ioctl.h"
+serial_getty = "resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/serial-getty-override.conf"
+[result]
+[[result.files]]
+name = "kernel-release"
+guest_path = "/opt/cosim/kernel-release"
+[[result.files]]
+name = "tt-kmd-module.txt"
+guest_path = "/opt/cosim/tt-kmd-module.txt"
+[[result.files]]
+name = "image-packages.tsv"
+guest_path = "/opt/cosim/image-packages.tsv"
