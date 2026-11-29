@@ -28,7 +28,7 @@ class ImageRegressionWorkflowTests(unittest.TestCase):
     mi455x = "ubuntu/24.04/x86_64/rocm/10.3"
     openruyi = "openruyi/2026.09/riscv64/rocm/7.2.4"
 
-    def plan(self, paths=(), requested="", base="base"):
+    def plan(self, paths=(), requested="", base="base", include_tt=False):
         planner = workflow("build.yml")["jobs"]["changes"]["steps"][-1]["run"]
         source = planner.split('PYCODE\' >> "$GITHUB_OUTPUT"\n', 1)[1]
         source = source.rsplit("PYCODE", 1)[0]
@@ -41,6 +41,8 @@ class ImageRegressionWorkflowTests(unittest.TestCase):
             exec(compile(source, "workflow planner", "exec"), {})
         result = dict(line.split("=", 1)
                       for line in output.getvalue().splitlines())
+        if include_tt:
+            return json.loads(result["ttsim"])
         return json.loads(result["regression"]), json.loads(result["recipes"])
 
     def test_recipe_changes_require_hip_for_the_selected_recipe(self):
@@ -98,6 +100,16 @@ class ImageRegressionWorkflowTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "regression.toml"):
                 self.plan(requested=recipe)
+
+    def test_tt_recipe_is_not_sent_to_hip_runner(self):
+        recipe = "ubuntu/24.04/x86_64/ttsim/1.17.0"
+        self.assertEqual(self.plan(requested=recipe), (False, []))
+        self.assertTrue(self.plan(requested=recipe, include_tt=True))
+        self.assertTrue(self.plan(base="", include_tt=True))
+        self.assertFalse(self.plan(["docs/zh/index.rst"], include_tt=True))
+        jobs = workflow("build.yml")["jobs"]
+        self.assertEqual(jobs["ttsim"]["uses"], "./.github/workflows/ttsim.yml")
+        self.assertIn("ttsim", jobs["regression"]["needs"])
 
     def test_unknown_manual_recipe_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "unknown recipe"):

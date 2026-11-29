@@ -15,6 +15,7 @@
    device_adapters
    vhost_image_recipe
    simulator_device_recipes
+   ttsim_backend
    guest_parameters
    version_matrix
    files_and_artifacts

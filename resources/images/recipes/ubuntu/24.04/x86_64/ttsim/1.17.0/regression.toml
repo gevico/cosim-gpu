@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+backend = "ttsim"
+machine = "resources/machines/ubuntu-wormhole.yaml"
+runner = "scripts/ci/run_ttsim.py"

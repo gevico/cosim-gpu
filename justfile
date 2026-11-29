@@ -210,12 +210,15 @@ build-gpu-tests:
 
 # Build everything needed to launch co-simulation with the selected backend
 [group('build')]
-[arg("backend", long="backend", pattern="^(gem5|rocjitsu)$")]
+[arg("backend", long="backend", pattern="^(gem5|rocjitsu|ttsim)$")]
 build-all backend="gem5":
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "$1" = gem5 ]; then
         exec just _build-all-gem5
+    fi
+    if [ "$1" = ttsim ]; then
+        exec just _build-all-ttsim
     fi
     source={{ quote(rocjitsu_source) }}
     if [ ! -f "$source/CMakeLists.txt" ] ||
@@ -541,3 +544,62 @@ docs-format:
 docs-check: docs-format docs
     docs/scripts/check_i18n.py
     docs/scripts/verify_build.py
+
+# Build the pinned Wormhole model used by the ttsim backend.
+[group('build')]
+build-ttsim:
+    python3 resources/device_simulators/ttsim/prepare_model.py
+    cd third_party/ttsim && ./make.py --env TTSIM_HOST_MARCH=x86-64-v2 src/_out/release_wh/libttsim.so
+    mkdir -p build/ttsim/{{ host_arch }}/Release
+    install -m 755 third_party/ttsim/src/_out/release_wh/libttsim.so build/ttsim/{{ host_arch }}/Release/libttsim.so
+
+# Build the TT PCI model with the existing vfio-user QEMU toolchain.
+[group('build')]
+build-ttsim-qemu jobs=build_jobs:
+    python3 resources/device_simulators/ttsim/prepare_qemu.py
+    just build-qemu "$1"
+
+# Build the guest's tt-kmd-based Wormhole BRISC arithmetic check.
+[group('build')]
+build-ttsim-test:
+    mkdir -p build/tests/ttsim
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -Ithird_party/tt-kmd tests/ttsim/brisc_add.c -o build/tests/ttsim/brisc_add
+
+# Build the independent Ubuntu + tt-kmd image and numerical test.
+[group('build')]
+build-ttsim-image:
+    mkdir -p build/ttsim
+    git -C third_party/tt-kmd archive bfdd0333462c38e05c360386734d56c9f822bcf1 > build/ttsim/tt-kmd.tar
+    scripts/host/cosim-image build ubuntu/24.04/x86_64/ttsim/1.17.0
+
+# Initialize only the sources needed by the TT backend.
+[group('dev')]
+dev-ttsim-sources:
+    git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init third_party/qemu third_party/ttsim third_party/tt-kmd third_party/ttsim-qemu
+
+_build-all-ttsim: build-ttsim build-ttsim-qemu build-ttsim-image build-cosim
+
+# Verify three arithmetic cases through tt-kmd and check session cleanup.
+[group('test')]
+test-ttsim output:
+    python3 -m scripts.ci.run_ttsim "$1"
+
+# Check TT regression verdicts without a VM.
+[group('test')]
+test-ttsim-unit:
+    python3 -m unittest scripts.ci.test_ttsim -v
+
+# Exercise the real vfio-user transport without a guest disk or KVM.
+[group('test')]
+test-ttsim-transport:
+    just run-topology tests/ttsim/transport.yaml --run-for 3
+
+# Run the built Wormhole topology without invoking a compiler as root.
+[group('run')]
+run-ttsim *args:
+    build/cargo/host/release/cosim run resources/machines/ubuntu-wormhole.yaml "$@"
+
+# Run a selected topology with the existing launcher binary.
+[group('run')]
+run-built-topology topology *args:
+    build/cargo/host/release/cosim run "$@"

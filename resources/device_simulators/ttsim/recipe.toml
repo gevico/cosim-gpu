@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+[source]
+path = "third_party/ttsim"
+[build]
+config = "Release"
+binary = "libttsim.so"
+[runtime]
+entry = "run.py"
