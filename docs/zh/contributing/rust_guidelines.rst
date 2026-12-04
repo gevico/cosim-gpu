@@ -119,7 +119,7 @@ Rust 代码约定
 
 .. code-block:: bash
 
-   just check-cosim                # rustfmt 检查、Clippy 与回归测试
+   just check-rust                # rustfmt 检查、Clippy 与回归测试
    just test-cosim-integration     # 真实 QEMU 进程、磁盘镜像与信号
    just test-cosim-vfio-user       # build-qemu 之后的 vfio-user 设备
    just check-gem5-style           # gem5 修改的风格检查

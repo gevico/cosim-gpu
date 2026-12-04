@@ -82,8 +82,8 @@ Running multiple machines
 .. code-block:: bash
 
    # Inspect the structure without starting processes
-   just run-cli graph resources/clusters/cluster-4x8.yaml
-   just run-cli validate resources/clusters/cluster-4x8.yaml
+   just export mermaid resources/clusters/cluster-4x8.yaml
+   just check-topology resources/clusters/cluster-4x8.yaml
    # Start a multi-machine session
    just run-topology resources/clusters/tcg-pair.yaml --run-for 5
 

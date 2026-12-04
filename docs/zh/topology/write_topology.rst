@@ -22,7 +22,12 @@
      - devices/pci/qemu-edu.yaml
    machines:
      - id: m0
-       vhost: {use: vhost-x86-rocm, memory: 32G}
+       vhost:
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
+         memory: 32G
        devices:
          - {use: mi300x, count: 2}
          - {use: qemu-edu, count: 2}
@@ -143,13 +148,13 @@ vHost 与磁盘字段的权威说明见 :ref:`ref-topology-schema`\ 。
 .. code-block:: bash
 
    # 检查结构、标识符与内存布局；--assets 还会检查本地文件是否存在
-   just run-cli validate resources/machines/gpu-8.yaml  --assets
+   just check-topology resources/machines/gpu-8.yaml  --assets
    # 打印可执行文件、参数、环境、就绪探测、内存布局与磁盘目标
    just run-topology resources/machines/mixed-models.yaml --dry-run
    # 打印机器与 vfio-user 边的 Mermaid 图
-   just run-cli graph resources/clusters/cluster-4x8.yaml
+   just export mermaid resources/clusters/cluster-4x8.yaml
    # 查看格式的 JSON Schema
-   just run-cli schema
+   just export schema
    # 启动会话
    just run-topology resources/machines/single-gpu.yaml
 

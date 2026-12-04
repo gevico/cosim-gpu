@@ -50,7 +50,7 @@ Scope
 Sources
 --------
 
-- Adapter implementation: ``crates/cosim-topology/src/adapter/qemu_device.rs``.
+- Template adapter implementation: ``crates/cosim-topology/src/adapter/template.rs``.
 - Example device template: ``resources/devices/pci/qemu-edu.yaml``.
 - QEMU vfio-user server: ``third_party/qemu/hw/remote/vfio-user-obj.c``.
 - edu device: ``third_party/qemu/hw/misc/edu.c``.

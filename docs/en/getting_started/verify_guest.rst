@@ -10,25 +10,25 @@ inside the guest, then runs the first HIP program. Canonical driver
 parameters and manual recovery live in chapter 4; this page follows the
 default path.
 
-Automatic setup
----------------
+Runtime device initialization
+-----------------------------
 
-After the guest boots, ``cosim-gpu-initialize.service`` runs these steps:
+OS images stay device-free and blacklist ``amdgpu`` at boot. After the guest
+boots, execute ``resources/devices/gpu/<device>/initialize.sh`` for the
+attached device (the regression runner stages and runs it automatically over
+9p). For MI300X:
 
-1. Write ``/root/roms/mi300.rom`` to the VGA ROM area at physical address
-   ``0xC0000``.
-2. Link ``mi300_discovery`` as ``ip_discovery.bin``.
-3. Remove the runtime modprobe blacklist from the cmdline and load amdgpu
-   with fixed parameters.
+1. Write ``$COSIM_DEVICE_DIR/mi300.rom`` to the VGA ROM area at physical
+   address ``0xC0000``.
+2. Install ``$COSIM_DEVICE_DIR/mi300_discovery`` under
+   ``/usr/lib/firmware/amdgpu/`` and link it as ``ip_discovery.bin``.
+3. Remove the runtime modprobe blacklist and load ``amdgpu`` with fixed
+   parameters.
 4. Check that every AMD PCI device has a DRM card and exit non-zero
    otherwise.
 
-The service usually takes about 40 seconds. Check its state:
-
-.. code-block:: bash
-
-   systemctl status cosim-gpu-initialize.service
-   journalctl -u cosim-gpu-initialize.service -b | tail -20
+When bringing up a manual serial session, run the device initialization script
+or follow :ref:`sim-guest-driver` to write the ROM and run ``modprobe``.
 
 Check the GPU and ROCm
 ----------------------

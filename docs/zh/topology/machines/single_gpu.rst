@@ -9,7 +9,7 @@ single-gpu 机器
 概述
 ----
 
-``single-gpu`` 是标准单 GPU 机器：一个 ``vhost-x86-rocm`` vHost 和一个 gem5 MI300X 设备，共享一个 24 GiB 内存池。快速开始教程第一次会话使用的就是这个组合。
+``single-gpu`` 是标准单 GPU 机器：一个使用 ``vhost-x86`` 模板并挂载 ``ubuntu/24.04/x86_64/rocm/7.0`` 镜像的 vHost，配合一个 gem5 MI300X 设备，共享一个 24 GiB 内存池。快速开始教程第一次会话使用的就是这个组合。
 
 拓扑
 ----
@@ -23,15 +23,18 @@ single-gpu 机器
      - devices/gpu/mi300x/gem5.yaml
    templates:
      node1:
-       vhost: {use: vhost-x86-rocm}
+       vhost:
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices:
          - {use: mi300x}
    machines:
      - {id: m0, use: node1}
 
 - 机器数量：1（``m0``\ ）；vHost 与设备都来自导入的模板。
-- ``node1`` 把 ``vhost-x86-rocm`` 与默认 ``mi300x`` 组合起来；样例没有覆盖任何字段。
-- ``vhost-x86-rocm`` 模板直接选择 ``ubuntu/24.04/x86_64/rocm/7.0``。
+- ``node1`` 在 ``vhost-x86`` 基础上显式指定 ``ubuntu/24.04/x86_64/rocm/7.0`` 镜像与默认 ``mi300x``。
 
 硬件资源
 --------
@@ -86,8 +89,8 @@ single-gpu 机器
      - gem5 MI300X（``MI300XVfioUser``\ ）
      - PM4、SDMA、CU 等部分行为；模型细节见第 4 章
    * - 客户机初始化
-     - ``cosim-gpu-initialize.service``
-     - 启动后执行 ROM ``dd`` 并加载 ``amdgpu``
+     - ``resources/devices/gpu/mi300x/initialize.sh``
+     - 运行期由设备 ``[guest]`` 注入，执行 ROM ``dd`` 并加载 ``amdgpu``
 
 运行该机器
 ----------
@@ -95,7 +98,7 @@ single-gpu 机器
 .. code-block:: bash
 
    # 只校验与预览
-   just run-cli validate resources/machines/single-gpu.yaml  --assets
+   just check-topology resources/machines/single-gpu.yaml  --assets
    just run-topology resources/machines/single-gpu.yaml --dry-run
    # 启动会话
    just run-topology resources/machines/single-gpu.yaml
@@ -109,7 +112,7 @@ single-gpu 机器
 
 - 计划输出中只有一台机器、一个主机进程和一个设备进程，内存池 24 GiB，``mi300x-0.vram`` 位于 8 GiB。
 - 客户机启动后 ``amdgpu`` 绑定模拟设备；``rocminfo`` 中的 gfx 目标为 ``gfx942``\ 。
-- 仓库的 ROCm 回归由 ``scripts/ci/run_rocm.py`` 生成等价的单机单 GPU 拓扑，并在集成工作流中通过同一个 Rust 启动器运行。
+- 仓库的 ROCm 回归由 ``scripts/ci/run_regression.py`` 生成等价的单机单 GPU 拓扑，并在集成工作流中通过同一个 Rust 启动器运行。
 - 模型与内存池另有 ``just test-gem5-mi300x`` 检查；样例本身由 render 测试加载。
 
 限制

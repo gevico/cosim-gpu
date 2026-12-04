@@ -42,7 +42,7 @@ host-only-aarch64 machine
 
 .. code-block:: bash
 
-   just run-cli validate resources/machines/host-only-aarch64.yaml
+   just check-topology resources/machines/host-only-aarch64.yaml
    just run-topology resources/machines/host-only-aarch64.yaml --dry-run
    just run-topology-dev resources/machines/host-only-aarch64.yaml --run-for 1
 
@@ -61,7 +61,7 @@ gem5-aarch64 machine
 
 .. code-block:: bash
 
-   just run-cli validate resources/machines/gem5-aarch64.yaml
+   just check-topology resources/machines/gem5-aarch64.yaml
    just run-topology resources/machines/gem5-aarch64.yaml --dry-run
 
 qemu-device-aarch64 machine
@@ -75,7 +75,7 @@ qemu-device-aarch64 machine
 
 .. code-block:: bash
 
-   just run-cli validate resources/machines/qemu-device-aarch64.yaml
+   just check-topology resources/machines/qemu-device-aarch64.yaml
    just run-topology resources/machines/qemu-device-aarch64.yaml --dry-run
 
 Shared constraints

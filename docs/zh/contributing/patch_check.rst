@@ -51,8 +51,8 @@ QEMU 补丁风格：
 
 ``just check-patch`` 运行 ``scripts/host/check_patch.sh``。该脚本只输出存在问题的
 提交，每条报告以提交哈希和补丁行号开头；任一提交出现错误时，脚本以非零状态退出。
-``just check`` 会同时运行 ``just check-patch``、ShellCheck、``just check-maintainers``
-和 ``just check-cosim``，见 :doc:`workflow`。
+``just check-all`` 会同时运行 ``just check-patch``、ShellCheck、``just check-maintainers``
+和 ``just check-rust``，见 :doc:`workflow`。
 
 其他输入可以直接使用 ``scripts/host/checkpatch.pl`` 检查：
 
@@ -66,7 +66,7 @@ QEMU 补丁风格：
    ./scripts/host/checkpatch.pl 0001-example.patch
 
    # 检查整个文件（不检查 Signed-off-by）
-   ./scripts/host/checkpatch.pl -f scripts/host/cosim_launch.sh
+   ./scripts/host/checkpatch.pl -f scripts/host/dev.sh
 
    # 检查尚未提交的补丁文件
    just check-patch-file <patch>

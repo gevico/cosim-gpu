@@ -162,7 +162,7 @@ Verification commands:
 
 .. code-block:: bash
 
-   just run-launch --gem5-debug AMDGPUDevice,PM4PacketProcessor
+   just run-topology resources/machines/single-gpu.yaml --dry-run
    build/gem5/x86_64/VEGA_X86/gem5.opt --debug-flags=AMDGPUDevice --help
 
 Related pages

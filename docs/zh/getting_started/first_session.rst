@@ -38,7 +38,7 @@ recipe 调用 Rust ``cosim`` launcher，加载拓扑与 vHost，检查本机输�
 4. 创建共享内存池并预留容量，准备根磁盘的 qcow2 overlay；
 5. 启动 gem5 MI300X 设备进程，等待其 vfio-user socket 与监听标记；
 6. 启动 host QEMU，完成 QMP 握手，客户机从直接内核启动；
-7. 客户机启动后，``cosim-gpu-initialize.service`` 约 40 秒完成 GPU 初始化。
+7. 客户机启动后，按挂载设备执行 ``resources/devices/gpu/mi300x/initialize.sh``\ （回归运行时自动注入执行）完成 ROM 写入与 ``amdgpu`` 加载。
 
 .. note::
 

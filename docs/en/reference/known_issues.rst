@@ -33,8 +33,8 @@ Locate the smallest check for a symptom first, then read the full entry below.
      - gem5 is not connected or has crashed
    * - ``insmod`` fails
      - kernel release and DKMS module do not match
-   * - ``cosim-gpu-initialize.service`` fails
-     - ``journalctl -u cosim-gpu-initialize``
+   * - Device initialization script fails
+     - Inspect the serial log or output of ``resources/devices/gpu/<device>/initialize.sh``
    * - BAR layout probe returns -12
      - check the BAR region descriptors exported by ``MI300XVfioUser``
 
@@ -56,7 +56,7 @@ Entry numbers match the historical issue numbers for cross-referencing.
    * - Root cause
      - All five BIOS discovery methods fail under cosim. The driver logs ``Unable to locate a BIOS ROM`` and continues, and the RAS initialization path calls the parser even when ``atom_context`` is empty.
    * - Fix
-     - Write the ROM before ``modprobe``; the command is in the VGA ROM section of :doc:`guest_parameters`. ``cosim-gpu-initialize.service`` does this automatically.
+     - Write the ROM before ``modprobe``; the command is in the VGA ROM section of :doc:`guest_parameters`. ``resources/devices/gpu/mi300x/initialize.sh`` does this automatically.
 
 4.2 PSP / SMU firmware load failure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -251,7 +251,7 @@ Entry numbers match the historical issue numbers for cross-referencing.
    * - Root cause
      - The disk image lacks the ``amddrm_exec.ko.zst`` DKMS module, so the TTM memory manager fails to initialize and ``drm_dev_enter()`` returns ``-EACCES``.
    * - Fix
-     - Rebuild the disk image with ``just build-disk`` and confirm that ``/lib/modules/6.8.0-124-generic/updates/dkms/amddrm_exec.ko.zst`` exists.
+     - Rebuild the disk image with ``just build-image <recipe-id>`` and confirm that ``/lib/modules/6.8.0-124-generic/updates/dkms/amddrm_exec.ko.zst`` exists.
 
 4.15 rmmod oops after a driver hw_init failure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -293,8 +293,6 @@ Related pages
 - Version matrix: :doc:`version_matrix`
 
 - Files and session directories: :doc:`files_and_artifacts`
-
-- Legacy launcher options: :doc:`legacy_launcher_flags`
 
 - Guest driver requirements: :ref:`sim-guest-driver`
 

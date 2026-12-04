@@ -80,10 +80,6 @@ gem5-mi300x
      - 否
      - 配方中的监听行模板
      - 覆盖就绪探测使用的日志标记
-   * - ``guest_hints.modprobe``
-     - 否
-     - —
-     - 写入执行计划，launcher 不执行
 
 仅接受配方声明的参数。MI300X 配方不提供 ``args.extra`` 任意参数入口；
 实例数量、模型选择和共享内存参数由配方与拓扑管理。
@@ -254,11 +250,11 @@ vHost 程序必须在前台运行、把资源使用者保留在自己的进程�
 
 契约定义与适配器实现：
 
-- ``crates/cosim-topology/src/adapter/mod.rs``：``Adapter``、``Launch``、``Probe``、模板上下文。
+- ``crates/cosim-topology/src/adapter/mod.rs``：``TemplateDevice``、``Launch``、``Probe``、模板上下文。
 
 - ``resources/devices/gpu/mi300x/gem5.yaml``：MI300X 参数、约束、argv 与就绪标记；``crates/cosim-topology/src/recipe.rs`` 负责通用配方加载。
 
-- ``crates/cosim-topology/src/adapter/qemu_device.rs``：``qemu-device`` 参数与 argv。
+- ``resources/devices/pci/qemu-edu.yaml``：声明式 ``qemu-device`` 模板与 QMP 探针。
 
 - ``crates/cosim-topology/src/adapter/template.rs``：模板设备与命令渲染。
 

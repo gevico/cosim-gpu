@@ -5,129 +5,84 @@
 客户机镜像
 ==========
 
-本页说明客户机镜像包含什么、如何复用已构建的内核与磁盘，以及在需要时如何
-重建和校验。第一次使用通常只需要 ``just build-disk``。
+机器的 vHost 配置选择客户机镜像。镜像提供操作系统和软件栈，设备模型运行在独立的模拟器进程中。
+所选驱动需要能够驱动配置中的设备。
 
 镜像内容
 --------
 
-.. list-table::
-   :header-rows: 1
+各个 ``resources/images/recipes/<id>/recipe.toml`` 拥有基础镜像、内核、软件包、
+provisioning 输入和导出文件。目录标识发行版、版本、客户机架构、软件栈与软件版本；
+模拟器后端不能唯一决定这些选择。
 
-   * - 内容
-     - 说明
-   * - 操作系统
-     - Ubuntu 24.04.2 LTS，x86_64
-   * - 内核
-     - Linux 6.8.0-124-generic，与导出的磁盘成对使用
-   * - GPU 软件栈
-     - ROCm 7.0、amdgpu DKMS 模块；PyTorch 来自 rocm6.0 wheel 源
-   * - GPU 数据
-     - MI300X VBIOS ROM 与 IP discovery 固件
-   * - 初始化
-     - ``cosim-gpu-initialize.service`` 在启动时写入 ROM 并加载 amdgpu
-   * - 登录
-     - root 串口自动登录，供脚本与交互使用
-   * - 配套 vHost
-     - ``resources/vhosts/qemu.yaml``，声明内核、根磁盘与 cmdline
+Ubuntu ROCm 示例安装 AMDGPU、ROCm，启用 root 串口登录并在启动时将 ``amdgpu`` 加入
+黑名单；设备身份、固件与初始化脚本由设备资源在运行期通过 9p 挂载注入，保持 OS 镜像与
+设备解耦。其他软件栈声明各自的安装要求。
 
-镜像配方与 Ansible playbook 由本仓库维护在
-``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/``；
-``recipe.toml`` 记录 Ubuntu 版本、内核版本、Packer 模板与导出产物。
-
-复用预构建镜像
+复用已构建镜像
 --------------
 
 .. code-block:: bash
 
-   just build-disk        # 构建内核与磁盘，并安装本地副本
+   just build-guest-image ubuntu/24.04/x86_64/rocm/7.0
 
-``just build-disk`` 在 ``build/rocm-local`` 生成 raw 格式产物，并把标准示例
-使用的副本安装到以下位置：
+命令校验并复用输入匹配的已有 bundle，否则构建。
+输出位于 ``build/images/ubuntu/24.04/x86_64/rocm/7.0/``。
+manifest 与磁盘必须保持配套，配方导出的独立内核也需要一起保留。
+配方也可以选择从磁盘中安装的内核引导。
 
-.. list-table::
-   :header-rows: 1
+重建镜像
+--------
 
-   * - 产物
-     - 路径
-     - 约大小
-   * - 磁盘镜像
-     - ``build/rocm-local-installed/disk``
-     - 55 GB
-   * - 内核
-     - ``build/rocm-local-installed/kernel``
-     - 64 MB
-
-``resources/vhosts/qemu.yaml`` 直接引用这两个路径，并用
-``modprobe.blacklist=amdgpu`` 让初始化服务按正确顺序加载驱动。
-
-重新构建镜像
-------------
-
-镜像由 Packer 启动真实 QEMU/KVM 虚拟机，再由 Ansible 安装软件包并配置
-ROCm，最后导出磁盘与配套内核。重建需要：
-
-- Linux x86_64 主机与可访问的 ``/dev/kvm``；
-- 构建与压缩至少 60 GiB 可用磁盘，以及容纳 8 GiB 构建虚拟机的内存；
-- QEMU、``qemu-img``、Ansible、``python3-tomli``、curl、unzip、Perl 的
-  ``shasum`` 与 binutils；
-- 访问 Canonical、AMD、HashiCorp 与 PyTorch 软件源。
-
-QEMU 与 ``qemu-img`` 统一使用 ``just build-qemu`` 从锁定源码生成的
-``build/qemu/`` 产物，与 vHost 和设备模型共用同一份构建。
+构建器先用支持断点续传与重试的 ``curl`` 将远程基础云镜像预下载并校验到
+``build/cache/packer/base/``，再由 Packer 启动 QEMU、Ansible 执行所选 provisioning
+playbook。配方选择客户机架构、加速方式、内存和磁盘容量；当前执行环境（``COSIM_ENV``）
+的加速设施、空间和软件仓库访问能力必须满足相应要求。QEMU 与镜像工具由
+``just build-simulator qemu`` 构建。``build-all --machine <path>`` 会推导所需可执行
+目标与镜像，详见 :doc:`install`。
 
 .. code-block:: bash
 
-   just build-rocm-assets build/rocm-custom    # 生成可复用 bundle
-   just build-disk                             # 生成并安装本地标准副本
-   just test-rocm-assets build/rocm-custom     # 校验复用与损坏拒绝
+   just check-guest-image ubuntu/24.04/x86_64/rocm/7.0
+   just build-guest-image ubuntu/24.04/x86_64/rocm/7.0
 
-``just build-rocm-assets`` 构建一次可复用的内核/磁盘 bundle；
-``just build-disk`` 面向标准示例安装独立副本。配方固定 Packer 与插件版本，
-并校验 ISO 与 Packer 下载的摘要。
+所有 provisioning 输入都通过 ``provision.files`` 显式引用。
+输入内容、playbook 与工具身份决定镜像复用；仅改变测试套件或回归配置，不重建输入仍一致的镜像。
 
-.. tip::
-
-   软件包下载较慢时，可以先把构建虚拟机内的 apt 源换成可用镜像再重新执行；
-   输入相同的已完成产物会经过校验后被复用，不需要从头重跑。
-
-产物清单
---------
-
-bundle 目录包含以下文件，供会话与校验使用：
+Bundle 内容
+-----------
 
 .. list-table::
    :header-rows: 1
 
    * - 文件
      - 用途
-   * - ``kernel``、``disk``
-     - 直接内核启动与根磁盘，必须成对使用
+   * - ``disk``
+     - 配方声明格式的根磁盘。
+   * - 可选的导出内核
+     - ``result.kernel`` 声明的直接内核引导输入。
    * - ``manifest.json``
-     - 源码与输入标识、构建时间、安装版本和 SHA-256
-   * - ``kernel-release``、``os-release``
-     - 实际内核版本与系统版本
-   * - ``image-packages.tsv``、``python-packages.json``
-     - 已安装软件包清单
-   * - ``amdgpu-module.txt``、``hipcc-version.txt``
-     - 驱动模块与 HIP 编译器版本
-   * - 构建日志
-     - Packer 与 Ansible 完整日志
+     - 输入身份、实际版本、镜像格式与产物哈希。
+   * - ``result.files`` 输出
+     - 配方选择的证据，如系统/软件包清单和编译器版本。
+   * - 日志
+     - Packer、Ansible 构建诊断。
 
 校验与复用
 ----------
 
-- 清单记录输入标识与实际安装版本；输入相同的已完成产物在验证后可以复用。
-- 镜像完整性使用 ``qemu-img check``，raw 产物校验配对文件摘要与镜像信息。
-- 回归程序为每个用例创建独立的磁盘 overlay，避免互相污染。
-- 校验配方：``just check-rocm-image`` 使用真实 Packer 插件校验完整配置，
-  ``just check-rocm-syntax`` 只校验模板与 playbook，不构建镜像。
-- CI 中的镜像构建、缓存与复用流程见 :ref:`CI 与回归 <contrib-ci>`。
+Bundle 校验检查身份、每个产物的哈希，以及通过 ``qemu-img`` 检查磁盘格式。
+回归会话使用新的 overlay，工作负载不能修改已校验的基础磁盘。
+镜像构建成功不能证明设备行为，还需单独运行所选测试配方：
 
-.. warning::
+.. code-block:: bash
 
-   随附镜像只面向 x86_64；AArch64 机器没有可引导的客户机镜像。每台机器都在
-   ``vhost`` 中独立选择镜像。
+   just test-regression artifacts/image-regression \
+       build/images/ubuntu/24.04/x86_64/rocm/7.0 \
+       ubuntu-mi300x
+
+runner 解析回归配置的机器与测试套件，验证客户机结果、环境和清理情况。
+CI 复用、来源隔离与证据要求见 :ref:`contrib-ci`。
 
 相关页面
 --------
@@ -136,4 +91,4 @@ bundle 目录包含以下文件，供会话与校验使用：
 - :doc:`first_session`
 - :doc:`verify_guest`
 - :ref:`ref-vhost-image-recipe`
-- :ref:`CI 与回归 <contrib-ci>`
+- :ref:`contrib-ci`

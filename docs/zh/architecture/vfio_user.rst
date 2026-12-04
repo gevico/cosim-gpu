@@ -116,4 +116,3 @@ DMA 映射
 - :doc:`memory_model`
 - :ref:`QEMU 作为 device model <sim-qemu-device-models>`
 - :ref:`MI300X PCI 接口 <sim-gem5-pci>`
-- :ref:`遗留 shell launcher <launcher-legacy>`

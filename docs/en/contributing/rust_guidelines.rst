@@ -152,7 +152,7 @@ host or in the development container according to ``COSIM_ENV``.
 
 .. code-block:: bash
 
-   just check-cosim                # rustfmt check, Clippy and regression tests
+   just check-rust                # rustfmt check, Clippy and regression tests
    just test-cosim-integration     # real QEMU processes, disk images and signals
    just test-cosim-vfio-user       # vfio-user device after build-qemu
    just check-gem5-style           # gem5 style check
