@@ -44,59 +44,30 @@ class ImageRecipeTests(unittest.TestCase):
         for path in recipe.provision_files.values():
             self.assertTrue(path.is_relative_to(WORKSPACE))
 
-    def test_recipe_uses_one_ansible_playbook(self):
-        recipe = load_recipe(WORKSPACE, RECIPE)
-        self.assertEqual(recipe.playbook_file.name, "provision.yml")
-        self.assertFalse((recipe.directory / "tasks.yml").exists())
-        playbook = recipe.playbook_file.read_text(encoding="utf-8")
-        self.assertIn("  tasks:\n", playbook)
-        self.assertIn("Fetch declared result files", playbook)
-
-    def test_recipe_has_no_standalone_gem5_guest_inputs(self):
-        recipe = load_recipe(WORKSPACE, RECIPE)
-        standalone_inputs = {
-            "m5",
-            "run_gem5_app",
-            "load_amdgpu",
-            "gem5_wmi_source",
-            "gem5_wmi_makefile",
-            "amd_bsd_license",
-        }
-        self.assertTrue(standalone_inputs.isdisjoint(recipe.provision_files))
-
-    def test_recipe_image_inputs_are_present_at_declared_paths(self):
-        recipe = load_recipe(WORKSPACE, RECIPE)
-        external_firmware_inputs = {
-            "mi200_rom": "mi200.rom",
-            "mi300_rom": "mi300.rom",
-            "mi300_discovery": "mi300_discovery",
-            "mi350_discovery": "mi350_discovery",
-        }
-        self.assertLessEqual(
-            external_firmware_inputs.keys(), recipe.provision_files.keys()
-        )
-        for name, path in recipe.provision_files.items():
-            with self.subTest(input_name=name):
-                if name in external_firmware_inputs:
-                    expected = (
-                        WORKSPACE
-                        / "third_party/gem5-resources/src/x86-ubuntu-gpu-ml"
-                        / "files"
-                        / external_firmware_inputs[name]
+    def test_recipe_image_inputs_are_present_and_device_free(self):
+        for identifier in list_recipes(WORKSPACE):
+            recipe = load_recipe(WORKSPACE, identifier)
+            for name, path in recipe.provision_files.items():
+                with self.subTest(recipe=identifier, input_name=name):
+                    self.assertFalse(
+                        path.is_relative_to(WORKSPACE / "resources/devices"),
+                        f"OS image recipe must not bake device files: {path}",
                     )
-                    self.assertEqual(path, expected)
-                    submodule_metadata = (
-                        WORKSPACE / "third_party/gem5-resources/.git"
+                    self.assertFalse(
+                        path.is_relative_to(
+                            WORKSPACE / "third_party/gem5-resources"
+                        ),
+                        f"OS image recipe must not require gem5-resources: {path}",
                     )
-                    if not path.is_file() and not submodule_metadata.exists():
-                        # Fast CI leaves gem5-resources uninitialized.
+                    if path.is_relative_to(WORKSPACE / "build/qemu"):
                         continue
-                else:
                     self.assertTrue(
-                        path.resolve().is_relative_to(recipe.directory),
-                        f"image input is outside its recipe: {path}",
+                        path.resolve().is_relative_to(WORKSPACE),
+                        f"image input is outside the workspace: {path}",
                     )
-                self.assertTrue(path.is_file(), f"missing image input: {path}")
+                    self.assertTrue(
+                        path.is_file(), f"missing image input: {path}"
+                    )
 
     def test_recipe_identifier_rejects_parent_traversal(self):
         with self.assertRaises(RecipeError):

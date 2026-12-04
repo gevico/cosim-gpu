@@ -81,6 +81,12 @@ class ReusableImageInputTests(unittest.TestCase):
             }):
                 second = input_fingerprint(workspace, recipe, tools)
             self.assertEqual(first["input_key"], second["input_key"])
+            extra = recipe.directory / "extra-runtime-note.txt"
+            extra.write_text("runtime-only file outside provision.files\n")
+            self.assertEqual(
+                second["input_key"],
+                input_fingerprint(workspace, recipe, tools)["input_key"],
+            )
             with recipe.playbook_file.open("a") as source:
                 source.write("\n# changed image provisioning\n")
             self.assertNotEqual(
@@ -118,7 +124,7 @@ class ReusableImageInputTests(unittest.TestCase):
                     path.is_file(), f"missing recipe source: {path}"
                 )
 
-    def test_untracked_recipe_files_are_staged_but_ignored_files_are_not(self):
+    def test_staging_contains_declared_local_inputs_without_git_tracking(self):
         source_recipe = load_recipe(WORKSPACE, RECIPE_ID)
         with tempfile.TemporaryDirectory() as name:
             workspace = Path(name)
@@ -139,10 +145,22 @@ class ReusableImageInputTests(unittest.TestCase):
             )
             untracked = recipe_directory / "local-input.txt"
             untracked.write_text("untracked input\n", encoding="utf-8")
+            external = workspace / "resources/shared-input.txt"
+            external.parent.mkdir(parents=True, exist_ok=True)
+            external.write_text("external input\n", encoding="utf-8")
             (recipe_directory / "ignored-input.txt").write_text(
                 "ignored input\n", encoding="utf-8"
             )
 
+            declaration = recipe_directory / "recipe.toml"
+            declaration.write_text(
+                declaration.read_text().replace(
+                    "[provision.files]",
+                    '[provision.files]\nlocal_input = "'
+                    + (relative_recipe / "local-input.txt").as_posix()
+                    + '"\nexternal_input = "resources/shared-input.txt"',
+                )
+            )
             recipe = load_recipe(workspace, RECIPE_ID)
             paths = {
                 relative
@@ -168,8 +186,8 @@ class ReusableImageInputTests(unittest.TestCase):
             )
             self.assertTrue(staged.playbook_file.is_file())
             self.assertEqual(
-                staged.provision_files["mi300_rom"],
-                recipe.provision_files["mi300_rom"],
+                staged.provision_files["external_input"],
+                recipe.provision_files["external_input"],
             )
 
     def test_removed_recipe_file_invalidates_a_previous_bundle(self):
@@ -189,7 +207,7 @@ class ReusableImageInputTests(unittest.TestCase):
                 "sha256": recipe.base_sha256,
                 "format": recipe.base_format,
             },
-            "epoch": os.environ.get("COSIM_ROCM_IMAGE_EPOCH", "1"),
+            "epoch": os.environ.get("COSIM_IMAGE_CACHE_EPOCH", "1"),
             "toolchain": {
                 "packer": PACKER_VERSION,
                 "ansible_core": ANSIBLE_CORE_VERSION,

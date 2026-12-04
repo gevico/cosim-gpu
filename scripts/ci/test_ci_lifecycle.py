@@ -5,7 +5,7 @@ import signal
 import subprocess
 import unittest
 
-from ci_lifecycle import Lifecycle
+from scripts.ci.ci_lifecycle import Lifecycle
 
 
 class LifecycleTests(unittest.TestCase):

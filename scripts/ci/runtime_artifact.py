@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
+"""Transfer recipe-selected simulator builds with verified source and tools."""
+
 import argparse
 import errno
 import gzip
@@ -7,21 +9,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
+import re
 import shutil
 import subprocess
+import tomllib
 
+from resources.simulators.recipe import host_architecture, load_recipe, relative
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE_ARCHIVE = "development-image.tar.gz"
-ARCHIVES = ("gem5.opt.gz", "libvfio-user.a.gz", IMAGE_ARCHIVE)
-
-
-def build_files(binary: Path) -> dict[str, Path]:
-    return {
-        "gem5.opt.gz": binary,
-        "libvfio-user.a.gz": binary.parent / "ext/libvfio-user/libvfio-user.a",
-    }
 
 
 def sha256(path: Path) -> str:
@@ -29,23 +24,46 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def source_identity() -> dict[str, str]:
-    identity = {}
-    for name, path in (("project", ROOT), ("gem5", ROOT / "third_party/gem5")):
-        identity[name] = subprocess.check_output(
-            ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
-        ).strip()
-        subprocess.run(
-            ["git", "-C", str(path), "diff", "--quiet", "HEAD", "--"],
-            check=True,
-        )
+def source_identity(
+    simulator: str, *, require_checkout: bool = True
+) -> dict[str, str]:
+    recipe = load_recipe(ROOT, simulator)
+    from resources.execution import submodule_paths
+
+    project = subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
+    ).strip()
+    subprocess.run(
+        ["git", "-C", str(ROOT), "diff", "--quiet", "HEAD", "--"], check=True
+    )
+    modules = submodule_paths(ROOT, [recipe.source])
+    source = (
+        modules[0] if modules else recipe.source.relative_to(ROOT).as_posix()
+    )
     expected = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD:third_party/gem5"],
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "rev-parse",
+            f"HEAD:{source}",
+        ],
         text=True,
     ).strip()
-    if identity["gem5"] != expected:
-        raise ValueError("gem5 checkout differs from the project's gitlink")
-    return identity
+    if modules and require_checkout:
+        directory = ROOT / source
+        revision = subprocess.check_output(
+            ["git", "-C", str(directory), "rev-parse", "HEAD"], text=True
+        ).strip()
+        subprocess.run(
+            ["git", "-C", str(directory), "diff", "--quiet", "HEAD", "--"],
+            check=True,
+        )
+        if revision != expected:
+            raise ValueError(
+                "simulator checkout differs from the project's gitlink"
+            )
+    return {"project": project, "simulator": expected}
 
 
 def image_id(image: str) -> str:
@@ -54,181 +72,312 @@ def image_id(image: str) -> str:
     ).strip()
 
 
-def build_key() -> str:
+def build_key(
+    simulator: str, targets=(), *, require_checkout: bool = True
+) -> str:
     import yaml
 
-    identity = source_identity()
-    recipes = json.loads(subprocess.check_output([
-        "just", "--justfile", str(ROOT / "justfile"),
-        "--dump", "--dump-format", "json",
-    ]))
+    recipe = load_recipe(ROOT, simulator)
+    identity = source_identity(simulator, require_checkout=require_checkout)
+    recipes = json.loads(
+        subprocess.check_output(
+            [
+                "just",
+                "--justfile",
+                str(ROOT / "justfile"),
+                "--dump",
+                "--dump-format",
+                "json",
+            ]
+        )
+    )
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/build.yml").read_text()
     )
+    declaration = tomllib.loads((recipe.directory / "recipe.toml").read_text())
+    files = [
+        ROOT / name
+        for name in (
+            "scripts/host/dev.sh",
+            "scripts/ci/runtime_artifact.py",
+            ".gitmodules",
+            "resources/simulators/__init__.py",
+            "resources/simulators/cli.py",
+            "resources/simulators/recipe.py",
+            "resources/simulators/builder.py",
+        )
+    ]
+    files += [recipe.build_entry, *recipe.inputs]
     inputs = {
-        "gem5": identity["gem5"], "architecture": platform.machine(),
-        "job": workflow["jobs"]["build-gem5"],
+        "simulator": simulator,
+        "source": identity["simulator"],
+        "architecture": host_architecture(),
+        "targets": sorted(set(targets)),
+        "image_id": os.environ["COSIM_BUILD_IMAGE_ID"],
+        "declaration": {key: declaration[key] for key in ("source", "build")},
+        "job": workflow["jobs"]["build-simulators"],
         "workflow_env": workflow.get("env", {}),
         "workflow_defaults": workflow.get("defaults", {}),
-        "recipes": {name: recipes["recipes"][name]
-                    for name in ("build-gem5", "dev-image")},
+        "recipes": {
+            "build-simulator": recipes["recipes"]["build-simulator"],
+        },
         "assignments": {
             name: recipes["assignments"][name]
             for name in (
-                "host_arch_input", "host_arch", "container_platform",
-                "gem5_recipe", "gem5_config", "gem5_binary",
-                "gem5_build_dir", "dev", "dev_image", "build_jobs",
-                "COSIM_ENV", "COSIM_DEV_IMAGE", "COSIM_DEV_PLATFORM",
+                "host_arch_input",
+                "host_arch",
+                "container_platform",
+                "dev",
+                "dev_image",
+                "COSIM_ENV",
+                "COSIM_DEV_IMAGE",
+                "COSIM_DEV_PLATFORM",
             )
         },
         "settings": recipes["settings"],
-        "files": {name: sha256(ROOT / name) for name in (
-            "scripts/host/dev.sh",
-            "scripts/host/Dockerfile.dev",
-            "scripts/ci/runtime_artifact.py", ".gitmodules",
-            "resources/device_simulators/__init__.py",
-            "resources/device_simulators/cli.py",
-            "resources/device_simulators/recipe.py",
-            "resources/device_simulators/builder.py",
-            "resources/device_simulators/gem5/recipe.toml",
-        )},
-        "epoch": os.environ.get("COSIM_GEM5_CACHE_EPOCH", "1"),
-        "environment": {name: os.environ.get(name) for name in (
-            "GEM5_BUILD_DIR", "COSIM_HOST_ARCH", "COSIM_DEV_PLATFORM",
-            "COSIM_ENV", "COSIM_DEV_IMAGE", "JOBS",
-        )},
+        "files": {str(path.relative_to(ROOT)): sha256(path) for path in files},
+        "epoch": os.environ.get("COSIM_SIMULATOR_CACHE_EPOCH", "1"),
+        "environment": {
+            name: os.environ.get(name)
+            for name in (
+                "COSIM_HOST_ARCH",
+                "COSIM_DEV_PLATFORM",
+                "COSIM_ENV",
+                "COSIM_DEV_IMAGE",
+            )
+        },
     }
-    return hashlib.sha256(json.dumps(
-        inputs, sort_keys=True, separators=(",", ":")
-    ).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def build_files(simulator: str, targets=()) -> dict[str, Path]:
+    recipe = load_recipe(ROOT, simulator)
+    output = recipe.build_directory(recipe.output())
+    recorded = json.loads((output / "build-targets.json").read_text())
+    paths = recipe.artifact_paths(output, targets)
+    if set(recorded) != set(paths):
+        raise ValueError(
+            "build target manifest differs from declared artifacts"
+        )
+    return {f"payload/{name}.gz": path for name, path in paths.items()}
 
 
 def verify_payload(source: Path, manifest: dict) -> None:
-    for name in ARCHIVES:
-        if sha256(source / name) != manifest["files"][name]:
+    if manifest["version"] != 3 or not manifest["files"]:
+        raise ValueError("unsupported runtime artifact")
+    for name, digest in manifest["files"].items():
+        path = source / relative(name)
+        if not path.resolve().is_relative_to(source.resolve()):
+            raise ValueError("artifact payload escapes directory")
+        if sha256(path) != digest:
             raise ValueError(f"artifact checksum mismatch: {name}")
 
 
-def package(output: Path, binary: Path, image: str) -> None:
-    identity = source_identity()
+def _is_shared_library_path(name: str) -> bool:
+    path = relative(name)
+    return bool(re.search(r"\.so(\.[0-9]+)*$", path.name))
+
+
+def validate(
+    source: Path, simulator: str, image: str, targets=(), *, publication=False
+) -> dict:
+    manifest = json.loads((source / "manifest.json").read_text())
+    require_checkout = not publication
+    identity = source_identity(simulator, require_checkout=require_checkout)
+    expected = {
+        "version": 3,
+        "simulator": simulator,
+        "build_key": build_key(
+            simulator,
+            manifest["targets"] if publication else targets,
+            require_checkout=require_checkout,
+        ),
+        "architecture": host_architecture(),
+        "image": image,
+    }
+    if publication:
+        expected.update(
+            source=identity, run_id=os.environ.get("GITHUB_RUN_ID", "local")
+        )
+    for key, value in expected.items():
+        if manifest[key] != value:
+            raise ValueError(f"artifact {key} mismatch")
+    if manifest["image_id"] != os.environ.get(
+        "COSIM_BUILD_IMAGE_ID", manifest["image_id"]
+    ):
+        raise ValueError("artifact environment mismatch")
+    if manifest["build_source"]["simulator"] != identity["simulator"]:
+        raise ValueError(
+            "cached binary has a different simulator source revision"
+        )
+    recipe = load_recipe(ROOT, simulator)
+    if publication and not set(targets) <= set(manifest["targets"]):
+        raise ValueError("artifact omits requested build targets")
+    selected = manifest["targets"] if publication else targets
+    required = {
+        recipe.binary,
+        *selected,
+        *(name for name in recipe.files if not name.endswith("/")),
+    }
+    directories = [name for name in recipe.files if name.endswith("/")]
+    shared_libraries = manifest.get("shared_libraries", [])
+    if not isinstance(shared_libraries, list) or any(
+        not isinstance(item, str) or not _is_shared_library_path(item)
+        for item in shared_libraries
+    ):
+        raise ValueError("invalid artifact shared_libraries list")
+    shared_set = set(shared_libraries)
+    artifacts = set(manifest["artifacts"])
+    if not shared_set <= artifacts:
+        raise ValueError("artifact shared_libraries missing from artifacts")
+    declared_artifacts = artifacts - shared_set
+    if (
+        not required <= declared_artifacts
+        or any(
+            name not in required
+            and not any(name.startswith(prefix) for prefix in directories)
+            for name in declared_artifacts
+        )
+        or any(
+            not any(name.startswith(prefix) for name in declared_artifacts)
+            for prefix in directories
+        )
+    ):
+        raise ValueError("artifact build targets mismatch")
+    if set(manifest["files"]) != {f"payload/{name}.gz" for name in artifacts}:
+        raise ValueError("artifact payload list mismatch")
+    verify_payload(source, manifest)
+    return manifest
+
+
+def package(output: Path, simulator: str, image: str, targets=()) -> None:
+    identity = source_identity(simulator)
+    environment_id = image_id(image)
+    if environment_id != os.environ["COSIM_BUILD_IMAGE_ID"]:
+        raise ValueError(
+            "development image differs from selected build environment"
+        )
+    payload = build_files(simulator, targets)
+    artifacts = sorted(
+        name.removeprefix("payload/").removesuffix(".gz") for name in payload
+    )
+    recipe = load_recipe(ROOT, simulator)
+    declared_fixed = {
+        recipe.binary,
+        *targets,
+        *(name for name in recipe.files if not name.endswith("/")),
+    }
+    declared_dirs = [name for name in recipe.files if name.endswith("/")]
+    shared_libraries = sorted(
+        name
+        for name in artifacts
+        if name not in declared_fixed
+        and not any(name.startswith(prefix) for prefix in declared_dirs)
+    )
     output.mkdir(parents=True, exist_ok=False)
-    payload = build_files(binary)
     for name, path in payload.items():
-        with path.open("rb") as source:
-            with gzip.open(output / name, "wb", compresslevel=1) as destination:
-                shutil.copyfileobj(source, destination)
-    with gzip.open(
-        output / IMAGE_ARCHIVE, "wb", compresslevel=1
-    ) as destination:
-        with subprocess.Popen(
-            ["docker", "image", "save", image], stdout=subprocess.PIPE
-        ) as process:
-            assert process.stdout is not None
-            shutil.copyfileobj(process.stdout, destination)
-            if process.wait() != 0:
-                raise RuntimeError("docker image save failed")
+        destination = output / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("rb") as source, gzip.open(
+            destination, "wb", compresslevel=1
+        ) as stream:
+            shutil.copyfileobj(source, stream)
     manifest = {
-        "version": 2,
+        "version": 3,
+        "simulator": simulator,
         "source": identity,
         "build_source": identity,
         "build_run": os.environ.get("GITHUB_RUN_ID", "local"),
         "build_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "local"),
-        "build_key": build_key(),
-        "architecture": platform.machine(),
+        "build_key": build_key(simulator, targets),
+        "artifacts": artifacts,
+        "shared_libraries": shared_libraries,
+        "targets": sorted(set(targets)),
+        "architecture": host_architecture(),
         "run_id": os.environ.get("GITHUB_RUN_ID", "local"),
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "local"),
         "image": image,
-        "image_id": image_id(image),
-        "files": {
-            name: sha256(output / name) for name in (*payload, IMAGE_ARCHIVE)
-        },
+        "image_id": environment_id,
+        "files": {name: sha256(output / name) for name in payload},
     }
-    (output / "manifest.json").write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-    )
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def reuse(source: Path, output: Path, image: str) -> None:
-    manifest = json.loads((source / "manifest.json").read_text())
-    identity = source_identity()
-    expected = {
-        "version": 2, "build_key": build_key(), "image": image,
-        "architecture": platform.machine(),
-    }
-    for key, value in expected.items():
-        if manifest[key] != value:
-            raise ValueError(f"cached build {key} mismatch")
-    if manifest["build_source"]["gem5"] != identity["gem5"]:
-        raise ValueError("cached binary has a different gem5 source revision")
-    verify_payload(source, manifest)
+def reuse(
+    source: Path, output: Path, simulator: str, image: str, targets=()
+) -> None:
+    manifest = validate(source, simulator, image, targets)
     output.mkdir(parents=True, exist_ok=False)
-    for name in ARCHIVES:
+    for name in manifest["files"]:
+        destination = output / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
         try:
-            os.link(source / name, output / name)
+            os.link(source / name, destination)
         except OSError as error:
             if error.errno != errno.EXDEV:
                 raise
-            shutil.copy2(source / name, output / name)
-    manifest["source"] = identity
-    manifest["run_id"] = os.environ.get("GITHUB_RUN_ID", "local")
-    manifest["run_attempt"] = os.environ.get("GITHUB_RUN_ATTEMPT", "local")
-    (output / "manifest.json").write_text(
-        json.dumps(manifest, indent=2) + "\n"
+            shutil.copy2(source / name, destination)
+    manifest.update(
+        source=source_identity(simulator),
+        run_id=os.environ.get("GITHUB_RUN_ID", "local"),
+        run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "local"),
     )
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def restore(source: Path, binary: Path, image: str) -> None:
-    manifest = json.loads(
-        (source / "manifest.json").read_text(encoding="utf-8")
-    )
-    expected = {
-        "version": 2,
-        "source": source_identity(),
-        "architecture": platform.machine(),
-        "run_id": os.environ.get("GITHUB_RUN_ID", "local"),
-        "image": image,
-    }
-    for key, value in expected.items():
-        if manifest[key] != value:
-            raise ValueError(f"artifact {key} mismatch: {manifest[key]!r}")
-    payload = build_files(binary)
-    verify_payload(source, manifest)
-    subprocess.run(
-        ["docker", "image", "load", "--input", str(source / IMAGE_ARCHIVE)],
-        check=True,
-    )
+def restore(source: Path, simulator: str, image: str, targets=()) -> None:
+    manifest = validate(source, simulator, image, targets, publication=True)
+    recipe = load_recipe(ROOT, simulator)
+    output = recipe.build_directory(recipe.output(host_architecture()))
     if image_id(image) != manifest["image_id"]:
-        raise ValueError("loaded development image differs from build image")
-    for name, path in payload.items():
+        raise ValueError(
+            "development image differs from the simulator build image"
+        )
+    data_dirs = [name for name in recipe.files if name.endswith("/")]
+    for target in manifest["artifacts"]:
+        path = output / relative(target)
+        if not path.resolve().is_relative_to(output):
+            raise ValueError("artifact destination escapes build directory")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with gzip.open(source / name, "rb") as compressed:
-            with path.open("wb") as destination:
-                shutil.copyfileobj(compressed, destination)
-    binary.chmod(0o755)
+        with gzip.open(
+            source / f"payload/{target}.gz", "rb"
+        ) as compressed, path.open("wb") as destination:
+            shutil.copyfileobj(compressed, destination)
+        if any(target.startswith(prefix) for prefix in data_dirs):
+            path.chmod(0o644)
+        else:
+            path.chmod(0o755)
+    (output / "build-targets.json").write_text(
+        json.dumps(manifest["artifacts"]) + "\n"
+    )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Transfer a verified gem5 build"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "operation", choices=("key", "package", "reuse", "restore")
     )
-    commands = parser.add_subparsers(dest="operation", required=True)
-    commands.add_parser("key")
-    for name in ("package", "restore"):
-        command = commands.add_parser(name)
-        command.add_argument("directory", type=Path)
-        command.add_argument("binary", type=Path)
-    command = commands.add_parser("reuse")
-    command.add_argument("source", type=Path)
-    command.add_argument("output", type=Path)
+    parser.add_argument("simulator")
+    parser.add_argument("paths", type=Path, nargs="*")
+    parser.add_argument("--target", action="append", default=[])
+    parser.add_argument("--targets-json")
     args = parser.parse_args()
+    if args.targets_json is not None:
+        args.target.extend(json.loads(args.targets_json))
     image = os.environ.get("COSIM_DEV_IMAGE", "cosim-dev:local")
+    count = {"key": 0, "package": 1, "reuse": 2, "restore": 1}[args.operation]
+    if len(args.paths) != count:
+        parser.error(f"{args.operation} requires {count} path arguments")
     if args.operation == "key":
-        print(build_key())
+        print(build_key(args.simulator, args.target))
+    elif args.operation == "package":
+        package(args.paths[0], args.simulator, image, args.target)
     elif args.operation == "reuse":
-        reuse(args.source, args.output, image)
+        reuse(*args.paths, args.simulator, image, args.target)
     else:
-        operation = package if args.operation == "package" else restore
-        operation(args.directory, args.binary, image)
+        restore(args.paths[0], args.simulator, image, args.target)
 
 
 if __name__ == "__main__":

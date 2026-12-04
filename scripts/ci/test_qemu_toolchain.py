@@ -113,7 +113,9 @@ class QemuBuildTargetTests(unittest.TestCase):
         self.workspace = Path(temporary.name)
         source = Path(__file__).resolve().parents[2]
         for name in (
-            "justfile", "scripts/host/build.sh", "scripts/host/dev.sh",
+            "justfile",
+            "scripts/ci/ci.just",
+            "scripts/host/dev.sh",
         ):
             target = self.workspace / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -123,7 +125,7 @@ class QemuBuildTargetTests(unittest.TestCase):
                         ignore=shutil.ignore_patterns("__pycache__"))
         # Only the disposable-runner cleanup and external build tools are fakes.
         prepare = self.workspace / "scripts/ci/prepare_image_host.sh"
-        prepare.parent.mkdir(parents=True)
+        prepare.parent.mkdir(parents=True, exist_ok=True)
         prepare.write_text(
             '#!/bin/sh\ntest "$#" -eq 1 || exit 2\n'
             'printf "%s" "$1" > prepare-recipe.txt\n'
@@ -155,6 +157,12 @@ class QemuBuildTargetTests(unittest.TestCase):
             "for target in targets:\n"
             "    (root / (target + '-config-devices.mak')).write_text(\n"
             "        'CONFIG_VFIO_USER_SERVER=' + server + '\\n')\n"
+            "bios = root / 'pc-bios'\n"
+            "bios.mkdir(exist_ok=True)\n"
+            "(bios / 'edk2-riscv-code.fd').write_bytes(b'firmware')\n"
+            "bundle = root / 'qemu-bundle/usr/local/share/qemu'\n"
+            "bundle.mkdir(parents=True, exist_ok=True)\n"
+            "(bundle / 'bios-256k.bin').write_bytes(b'bios')\n"
             "names = ['qemu-system-' + t.removesuffix('-softmmu') "
             "for t in targets] + ['qemu-img', 'qemu-io']\n"
             "for name in names:\n"
@@ -182,15 +190,16 @@ class QemuBuildTargetTests(unittest.TestCase):
             with self.subTest(architecture=architecture):
                 result = self.run_recipe("build-qemu", "1", architecture)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = "--target-list=x86_64-softmmu," + architecture
-                expected += "-softmmu"
+                expected = "--target-list=" + ",".join(
+                    sorted(["x86_64-softmmu", architecture + "-softmmu"])
+                )
                 self.assertIn(expected, self.configurations()[-1])
-                self.assertIsNotNone(toolchain.qemu_binary(
-                    self.workspace, architecture
-                ))
-                self.assertIsNotNone(toolchain.qemu_binary(
-                    self.workspace, "x86_64"
-                ))
+                self.assertIsNotNone(
+                    toolchain.qemu_binary(self.workspace, architecture)
+                )
+                self.assertIsNotNone(
+                    toolchain.qemu_binary(self.workspace, "x86_64")
+                )
         self.assertEqual(len(self.configurations()), 3)
         result = self.run_recipe("build-qemu", "1", "riscv64")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -205,17 +214,22 @@ class QemuBuildTargetTests(unittest.TestCase):
         self.assertIn("unsupported QEMU target", result.stderr)
         self.assertEqual(len(self.configurations()), 1)
 
-    def test_image_preparation_uses_the_recipe_guest_architecture(self):
-        identifier = "openruyi/2026.09/riscv64/rocm/7.2.4"
-        result = self.run_recipe("ci-prepare-image-host", identifier)
+    def test_invalid_existing_client_is_reconfigured(self):
+        result = self.run_recipe("build-qemu", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--target-list=x86_64-softmmu,riscv64-softmmu",
-                      self.configurations()[0])
-        self.assertIsNotNone(toolchain.qemu_binary(self.workspace, "riscv64"))
-        self.assertIsNotNone(toolchain.qemu_img_binary(self.workspace))
-        self.assertEqual(
-            (self.workspace / "prepare-recipe.txt").read_text(), identifier
-        )
+        binary = self.workspace / "build/qemu/qemu-system-x86_64"
+        binary.write_text("#!/bin/sh\necho missing-capabilities\n")
+        result = self.run_recipe("build-qemu", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.configurations()), 2)
+
+    def test_configuration_arguments_are_applied_when_changed(self):
+        for arguments in ([], ["--disable-slirp"], []):
+            result = self.run_recipe("build-simulator", "qemu", "1", *arguments)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.configurations()), 3)
+        self.assertIn("--disable-slirp", self.configurations()[1])
+        self.assertNotIn("--disable-slirp", self.configurations()[2])
 
     def test_target_without_vfio_server_reuses_its_valid_configuration(self):
         self.environment["FIXTURE_VFIO_SERVER"] = "n"

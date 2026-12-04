@@ -8,6 +8,18 @@ on:
         description: Image recipe identifier under resources/images/recipes
         required: true
         type: string
+      regressions:
+        description: JSON array of regression names under tests/regressions sharing this image
+        required: true
+        type: string
+      environment-artifact:
+        description: Verified shared development environment artifact
+        required: true
+        type: string
+      environment-image-id:
+        description: Exact image used by all simulator producers
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,14 +31,18 @@ defaults:
 
 jobs:
   image:
-    name: Image preparation and GPU regression
+    name: Image preparation and recipe regression
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      COSIM_ENV: host
+      COSIM_ENV: container
       COSIM_DEV_IMAGE: cosim-dev:ci
+      COSIM_BUILD_IMAGE_ID: ${{ inputs.environment-image-id }}
+      COSIM_ENVIRONMENT_CACHE_EPOCH: ${{ vars.COSIM_ENVIRONMENT_CACHE_EPOCH || '1' }}
+      COSIM_SIMULATOR_CACHE_EPOCH: ${{ vars.COSIM_SIMULATOR_CACHE_EPOCH || '1' }}
       RECIPE: ${{ inputs.recipe }}
-      COSIM_ROCM_IMAGE_EPOCH: ${{ vars.COSIM_ROCM_IMAGE_EPOCH || '1' }}
+      REGRESSIONS: ${{ inputs.regressions }}
+      COSIM_IMAGE_CACHE_EPOCH: ${{ vars.COSIM_IMAGE_CACHE_EPOCH || '1' }}
       COSIM_ARTIFACT_HEAD_REPO: ${{ github.event.pull_request.head.repo.id || github.repository_id }}
       COSIM_ARTIFACT_BRANCH: ${{ github.head_ref || github.ref_name }}
     steps:
@@ -48,26 +64,46 @@ jobs:
           print("tag=" + hashlib.sha256(identifier.encode()).hexdigest()[:16])
           recipe = load_recipe(Path.cwd(), identifier)
           print("directory=" + str(recipe.output_path(Path.cwd())))
+          print("base_sha256=" + recipe.base_sha256)
           PYCODE
       - name: Prepare dedicated image-build host
         run: just ci-prepare-image-host "$RECIPE"
-      - name: Initialize image sources
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ inputs.environment-artifact }}
+          path: build/environment
+          merge-multiple: true
+      - name: Restore the shared development environment
+        run: just ci-environment restore build/environment
+      - name: Initialize only the image's declared source inputs
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init --depth 1 third_party/gem5-resources
+          just dev-sources --image "$RECIPE"
+      - name: Select the vHost runtime needed to prepare the image
+        id: vhost
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: just ci-select-runtimes "$REGRESSIONS" artifacts/vhost-selection.json --role vhost >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.vhost.outputs.artifact-ids }}
+          path: build/vhost-runtime
+      - name: Restore the selected vHost and image tools
+        run: just ci-restore-runtimes "$REGRESSIONS" build/vhost-runtime artifacts/vhost-selection.json --role vhost
       - name: Validate the real Packer builder and provisioners
-        run: just check-rocm-image "$RECIPE"
+        run: just check-image "$RECIPE"
       - name: Identify exact image inputs
         id: image-key
         run: |
-          echo "key=$(just ci-rocm-assets key "$RECIPE")" >> "$GITHUB_OUTPUT"
-          echo "epoch=$COSIM_ROCM_IMAGE_EPOCH" >> "$GITHUB_OUTPUT"
+          echo "key=$(just image key "$RECIPE")" >> "$GITHUB_OUTPUT"
+          echo "epoch=$COSIM_IMAGE_CACHE_EPOCH" >> "$GITHUB_OUTPUT"
       - name: Find a verified image from the same source branch
         id: retained
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_KEY: ${{ steps.image-key.outputs.key }}
-        run: just ci-find-rocm-artifact "$IMAGE_KEY" artifacts/rocm-selection.json "$RECIPE" >> "$GITHUB_OUTPUT"
+        run: just ci-find-image-artifact "$IMAGE_KEY" artifacts/image-selection.json "$RECIPE" >> "$GITHUB_OUTPUT"
       - name: Download the retained image
         if: steps.retained.outputs.artifact-id != ''
         id: download-image
@@ -81,43 +117,31 @@ jobs:
           merge-multiple: true
       - name: Remove the incomplete retained download
         if: steps.download-image.outcome == 'failure'
-        run: just ci-discard-rocm-download artifacts/rocm-selection.json
+        run: just ci-discard-image-download artifacts/image-selection.json
       - name: Verify and adopt the downloaded image
         if: steps.download-image.outcome == 'success'
         env:
           IMAGE_KEY: ${{ steps.image-key.outputs.key }}
           DOWNLOAD_DIR: ${{ steps.retained.outputs.download-dir }}
           IMAGE_DIRECTORY: ${{ steps.recipe.outputs.directory }}
-        run: just ci-adopt-rocm-artifact "$DOWNLOAD_DIR" "$IMAGE_DIRECTORY" "$IMAGE_KEY" "$RECIPE"
+        run: just ci-adopt-image-artifact "$DOWNLOAD_DIR" "$IMAGE_DIRECTORY" "$IMAGE_KEY" "$RECIPE"
+      - name: Cache downloaded base cloud image
+        if: steps.download-image.outcome != 'success'
+        uses: actions/cache@v4
+        with:
+          path: build/cache/packer/base
+          key: base-image-v1-${{ steps.recipe.outputs.base_sha256 }}
       - name: Build or verify the selected recipe
-        run: just build-rocm-assets "$RECIPE"
-      - name: Verify reuse and corruption rejection with the built image
-        env:
-          IMAGE_DIRECTORY: ${{ steps.recipe.outputs.directory }}
-        run: just test-rocm-assets "$IMAGE_DIRECTORY" "$RECIPE"
+        run: just build-image "$RECIPE"
+      - name: Verify the built image bundle
+        run: just image verify "$RECIPE"
       - uses: actions/upload-artifact@v4
         with:
-          name: rocm-guest-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: guest-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ steps.recipe.outputs.directory }}/
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
-      # disk is qcow2 with AMDGPU and ROCm; manifest.json records SHA-256 hashes.
-      - name: Preserve the downloadable openRuyi riscv64 guest bundle
-        if: inputs.recipe == 'openruyi/2026.09/riscv64/rocm/7.2.4'
-        uses: actions/upload-artifact@v4
-        with:
-          name: openruyi-2026.09-riscv64-rocm-7.2.4-guest-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ steps.recipe.outputs.directory }}/disk
-            ${{ steps.recipe.outputs.directory }}/kernel
-            ${{ steps.recipe.outputs.directory }}/manifest.json
-            ${{ steps.recipe.outputs.directory }}/os-release
-            ${{ steps.recipe.outputs.directory }}/image-packages.tsv
-            ${{ steps.recipe.outputs.directory }}/hipcc-version.txt
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
       - name: Collect image diagnostics without copying the disk or kernel
         if: always()
         run: |
@@ -135,7 +159,7 @@ jobs:
                   shutil.copy2(path, destination / path.name)
           for logs in output.parent.glob(f"build-{output.name}-*/logs"):
               shutil.copytree(logs, destination / logs.parent.name)
-          selection = Path("artifacts/rocm-selection.json")
+          selection = Path("artifacts/image-selection.json")
           if selection.is_file():
               shutil.copy2(selection, destination / selection.name)
           PYCODE
@@ -143,7 +167,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rocm-image-logs-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: image-logs-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/image-logs/
           if-no-files-found: warn
           retention-days: 14
@@ -151,68 +175,54 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_KEY: ${{ steps.image-key.outputs.key }}
-        run: just test-rocm-artifact "$IMAGE_KEY" artifacts/rocm-artifact-check "$RECIPE"
+        run: just test-image-artifact "$IMAGE_KEY" artifacts/image-artifact-check "$RECIPE"
       - name: Preserve image selection evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rocm-artifact-check-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/rocm-artifact-check/
+          name: image-artifact-check-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/image-artifact-check/
           if-no-files-found: warn
           retention-days: 14
 
-      # Keep the verified disk local; hosted jobs cannot share a runner filesystem.
-      - name: Initialize simulator sources for regression
-        run: git submodule update --init --recursive --depth 1 third_party/gem5
-      - name: Wait for this run's successful gem5 producer
-        id: gem5
+      # Device builds run in parallel with preparation of the local image.
+      - name: Select remaining device simulator runtimes
+        id: devices
         env:
           GH_TOKEN: ${{ github.token }}
-        run: just ci-wait-gem5 >> "$GITHUB_OUTPUT"
-      - name: Download the verified gem5 runtime
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        run: just ci-select-runtimes "$REGRESSIONS" artifacts/device-selection.json --role device --after artifacts/vhost-selection.json >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.devices.outputs.artifact-ids != ''
         with:
-          artifact-ids: ${{ steps.gem5.outputs.artifact-id }}
-          path: build/ci-build
-          merge-multiple: true
-      - name: Restore verified gem5 and development image
-        run: just ci-restore-gem5 build/ci-build
-      - name: Build rocjitsu for the MI455X recipe
-        if: inputs.recipe == 'ubuntu/24.04/x86_64/rocm/10.3'
+          artifact-ids: ${{ steps.devices.outputs.artifact-ids }}
+          path: build/device-runtime
+      - name: Restore only the selected device runtimes
+        run: just ci-restore-runtimes "$REGRESSIONS" build/device-runtime artifacts/device-selection.json --role device --after artifacts/vhost-selection.json
+      - name: Build the launcher and verify session memory ownership
         run: |
-          git submodule update --init --depth 1 third_party/rocm-systems
-          install -m 755 "$(command -v just)" build/ci-build/just
-          just --command scripts/host/dev.sh build/ci-build/just build-rocjitsu
-        env:
-          COSIM_ENV: container
-      - name: Verify session memory, MI300X model and vfio-user ROM
-        env:
-          COSIM_ENV: container
-        run: |
-          just test-cosim-memory
-          just test-gem5-mi300x artifacts/rocm-regression/model
           just build-cosim
-          just test-cosim-vfio-user
-      - name: Run ROCm workloads with the local image
+          just test-cosim-memory
+      - name: Run checks declared by the selected devices
+        run: just test-regression-models "$REGRESSIONS"
+      - name: Run the selected regressions in fresh vHost sessions
         env:
-          COSIM_ENV: container
           IMAGE_DIRECTORY: ${{ steps.recipe.outputs.directory }}
         run: |
-          backend=gem5
-          if [ "$RECIPE" = ubuntu/24.04/x86_64/rocm/10.3 ]; then
-            backend=rocjitsu
-          fi
-          just test-rocm-regression artifacts/rocm-regression/guest \
-            "$IMAGE_DIRECTORY" "$RECIPE" --backend "$backend"
+          while IFS= read -r regression; do
+            just test-regression "artifacts/regression/guest/$regression" "$IMAGE_DIRECTORY" "$regression"
+          done < <(python3 -c 'import json, os; print("\n".join(json.loads(os.environ["REGRESSIONS"])))')
       - name: Upload complete regression evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rocm-regression-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: regression-${{ steps.recipe.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            artifacts/rocm-regression/
+            artifacts/regression/
+            artifacts/*-selection.json
             ${{ steps.recipe.outputs.directory }}/manifest.json
-            build/ci-build/manifest.json
-            !artifacts/rocm-regression/**/*.sock
+            build/vhost-runtime/**/manifest.json
+            build/device-runtime/**/manifest.json
+            build/environment/manifest.json
+            !artifacts/regression/**/*.sock
           if-no-files-found: warn
           retention-days: 14

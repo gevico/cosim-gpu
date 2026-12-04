@@ -1,4 +1,4 @@
-# Checks on every push/PR; session tests build the pinned QEMU.
+# Checks on every push/PR; session and image helper tests share one cached QEMU build.
 name: CI
 
 on:
@@ -15,73 +15,9 @@ env:
   JUST_VERSION: 1.51.0
 
 jobs:
-  workflow-lint:
-    name: GitHub Actions Workflows
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: ${{ env.JUST_VERSION }}
-      - name: Install actionlint
-        run: |
-          version=1.7.12
-          archive="actionlint_${version}_linux_amd64.tar.gz"
-          curl --fail --location --silent --show-error \
-            "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}" \
-            --output "$archive"
-          tar -xzf "$archive" actionlint
-          sudo install -m 0755 actionlint /usr/local/bin/actionlint
-      - name: Check workflow syntax and expressions
-        run: just check-workflows
-
-  rust:
-    name: Rust Topology and Runtime
+  static-checks:
+    name: Static Checks
     runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy,rustfmt
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: ${{ env.JUST_VERSION }}
-      - name: Install Python dependencies for session tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-pexpect python3-yaml
-      - name: Build the pinned QEMU for session tests
-        run: just ci-build-qemu
-      - name: Check Rust source and topology behavior
-        run: just check-cosim
-      - name: Run sessions with QEMU processes, disks and signals
-        run: just test-cosim-integration
-      - name: Verify CI cancellation and log retention
-        run: just test-session-lifecycle
-
-  regression-runner:
-    name: CI helper tests
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: ${{ env.JUST_VERSION }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Install Python CI dependencies
-        run: pip install -r scripts/ci/requirements.txt
-      - name: Build the pinned QEMU for image tool tests
-        run: just ci-build-qemu
-      - name: Check command completion and failure handling
-        run: |
-          mkdir -p artifacts/ci-check/scratch
-          env TMPDIR="$PWD/artifacts/ci-check/scratch" \
-            just test-ci
-  checkpatch:
-    name: Checkpatch
-    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -90,6 +26,21 @@ jobs:
       - uses: extractions/setup-just@v4
         with:
           just-version: ${{ env.JUST_VERSION }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install check tools
+        run: |
+          pip install -r scripts/ci/requirements.txt
+          version=1.7.12
+          archive="$RUNNER_TEMP/actionlint_${version}_linux_amd64.tar.gz"
+          curl --fail --location --silent --show-error \
+            "https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz" \
+            --output "$archive"
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          sudo install -m 0755 "$RUNNER_TEMP/actionlint" /usr/local/bin/actionlint
+      - name: Check GitHub Actions workflows
+        run: just check-workflows
       - name: Run checkpatch on new commits
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -100,52 +51,124 @@ jobs:
             base="HEAD^"
           fi
           just check-patch "$base"
-
-  maintainers:
-    name: Maintainers
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: ${{ env.JUST_VERSION }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Install Python dependencies
-        run: pip install -r scripts/ci/requirements.txt
       - name: Validate MAINTAINERS.yml and file coverage
         run: just check-maintainers
-
-  shellcheck:
-    name: ShellCheck
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: ${{ env.JUST_VERSION }}
       - name: Run ShellCheck
         run: just check-shell
-
-  modprobe-params:
-    name: Modprobe Params (Regression #9)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v4
-        with:
-          just-version: ${{ env.JUST_VERSION }}
       - name: Verify cosim modprobe parameters
         run: just check-modprobe-params
 
+  build-qemu:
+    name: Build QEMU (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Compute QEMU cache key
+        id: key
+        run: |
+          qemu_rev="$(git rev-parse HEAD:third_party/qemu)"
+          recipe_hash="$(sha256sum resources/simulators/qemu/recipe.toml resources/simulators/qemu/build.py scripts/ci/ci.just | sha256sum | awk '{print $1}')"
+          echo "key=ci-qemu-v1-${qemu_rev}-${recipe_hash}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: build/ci-qemu
+          key: ${{ steps.key.outputs.key }}
+      - name: Build and pack pinned QEMU
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          just ci-build-qemu
+          mkdir -p build/ci-qemu
+          python3 -c 'import json; print("\n".join(json.load(open("build/qemu/build-targets.json")) + ["build-targets.json"]))' \
+            | tar -czhf build/ci-qemu/qemu.tar.gz -C build/qemu -T -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-qemu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/ci-qemu/qemu.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  rust:
+    name: Rust Topology and Runtime
+    needs: [build-qemu]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - name: Install runtime and session test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libjson-c5 \
+            libcmocka0 python3-pexpect python3-yaml
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-qemu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/ci-qemu
+      - name: Restore pinned QEMU
+        run: |
+          mkdir -p build/qemu
+          tar -xzf build/ci-qemu/qemu.tar.gz -C build/qemu
+          build/qemu/qemu-system-x86_64 --version
+          build/qemu/qemu-img --version
+      - name: Check Rust source and topology behavior
+        run: just check-rust
+      - name: Run sessions with QEMU processes, disks and signals
+        run: just test-cosim-integration
+      - name: Verify CI cancellation and log retention
+        run: just test-session-lifecycle
+
+  regression-runner:
+    name: CI helper tests
+    needs: [build-qemu]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: ${{ env.JUST_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Python CI and QEMU runtime dependencies
+        run: |
+          pip install -r scripts/ci/requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libglib2.0-0t64 libpixman-1-0 libslirp0 libfdt1 libjson-c5 \
+            libcmocka0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-qemu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/ci-qemu
+      - name: Restore pinned QEMU
+        run: |
+          mkdir -p build/qemu
+          tar -xzf build/ci-qemu/qemu.tar.gz -C build/qemu
+          build/qemu/qemu-img --version
+      - name: Check command completion and failure handling
+        run: |
+          mkdir -p artifacts/ci-check/scratch
+          env TMPDIR="$PWD/artifacts/ci-check/scratch" \
+            just test-python
+
   kernel-compile:
     name: GPU Kernel Compile
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: extractions/setup-just@v4
         with:
           just-version: ${{ env.JUST_VERSION }}
       - name: Compile GPU kernels
-        run: just build-gpu-tests
+        run: just build-workloads
