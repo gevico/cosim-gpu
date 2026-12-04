@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build simulator binaries from their tool recipes."""
+"""Build gem5 through its SCons interface."""
 
 import os
 import subprocess
 
-from .recipe import SimulatorRecipe
+from resources.simulators.recipe import SimulatorRecipe
 
 
-def build_recipe(
-    recipe: SimulatorRecipe, output: str, jobs: int, scons_args: list[str]
+def build(
+    recipe: SimulatorRecipe,
+    output: str,
+    jobs: int,
+    scons_args: list[str],
+    targets: list[str],
 ) -> None:
-    if jobs < 1:
-        raise ValueError("build jobs must be positive")
-    output = recipe.build_directory(output)
     scratch = output / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ, TMPDIR=str(scratch))
@@ -32,7 +33,7 @@ def build_recipe(
     subprocess.run(
         [
             "scons",
-            str(output / recipe.binary),
+            *[str(output / target) for target in targets],
             f"-j{jobs}",
             *scons_args,
         ],

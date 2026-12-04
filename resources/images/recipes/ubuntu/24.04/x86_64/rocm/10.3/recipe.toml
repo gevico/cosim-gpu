@@ -8,7 +8,7 @@ sha256 = "d0fe84bb5f80853425fa6be28e2c106f30104c3cfe8611933f2e65c9b63f0e30"
 format = "qcow2"
 
 [provision]
-image_name = "cosim-rocm10-3-mi455x"
+image_name = "cosim-rocm10-3"
 disk_size = "24000M"
 disk_format = "qcow2"
 cpus = 4
@@ -29,7 +29,7 @@ rocm_snapshot = "20261111-42927985179"
 rocm_version = "10.3.0~20261111-42927985179"
 
 [provision.files]
-mi455x_discovery = "resources/devices/gpu/mi455x/ip_discovery.bin"
+rocm_packages = "resources/images/recipes/ubuntu/24.04/x86_64/rocm/10.3/files/rocm-packages.yml"
 serial_getty = "resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/serial-getty-override.conf"
 
 [result]
@@ -49,10 +49,6 @@ guest_path = "/opt/cosim/image-packages.tsv"
 [[result.files]]
 name = "hipcc-version.txt"
 guest_path = "/opt/cosim/hipcc-version.txt"
-
-[[result.files]]
-name = "firmware-sha256.txt"
-guest_path = "/opt/cosim/firmware-sha256.txt"
 
 [[result.files]]
 name = "os-release"

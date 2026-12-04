@@ -17,9 +17,9 @@ def main():
     # both microcode regions are empty.
     header = struct.Struct("<II4H8I")
     size = header.size
-    args.output.write_bytes(header.pack(
-        size, size, 1, 0, 12, 1, 0, 0, size, 0, 0, size, 0, size
-    ))
+    args.output.write_bytes(
+        header.pack(size, size, 1, 0, 12, 1, 0, 0, size, 0, 0, size, 0, size)
+    )
 
 
 if __name__ == "__main__":

@@ -199,43 +199,49 @@
         group: root
         mode: "{{ item.mode }}"
       loop:
-        - source: "{{ playbook_dir }}/files/serial-getty-override.conf"
+        - source: "{{ cosim_provision_files.serial_getty }}"
           destination: /etc/systemd/system/serial-getty@ttyS0.service.d/override.conf
           mode: "0644"
-        - {source: "{{ playbook_dir }}/files/cosim-gpu-initialize.service", destination: /lib/systemd/system/cosim-gpu-initialize.service, mode: "0644"}
-        - {source: "{{ playbook_dir }}/files/cosim_gpu_initialize.sh", destination: /usr/local/bin/cosim-gpu-initialize.sh, mode: "0755"}
 
-    - name: Create firmware directories
+    - name: Configure ROCm runtime environment for all shells
+      ansible.builtin.copy:
+        dest: /etc/profile.d/cosim-rocm.sh
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          export PATH="/opt/rocm/bin:$PATH"
+          export LD_LIBRARY_PATH="/opt/rocm/lib:${LD_LIBRARY_PATH:-}"
+
+    - name: Register ROCm shared libraries with the dynamic linker
+      ansible.builtin.copy:
+        dest: /etc/ld.so.conf.d/cosim-rocm.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          /opt/rocm/lib
+
+    - name: Refresh dynamic linker cache
+      ansible.builtin.command: ldconfig
+      changed_when: false
+
+    - name: Defer amdgpu loading until device initialization
+      ansible.builtin.copy:
+        dest: /etc/modprobe.d/99-cosim-blacklist-amdgpu.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          blacklist amdgpu
+
+    - name: Create firmware directory
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: /usr/lib/firmware/amdgpu
         state: directory
         owner: root
         group: root
         mode: "0755"
-      loop:
-        - /root/roms
-        - /usr/lib/firmware/amdgpu
-
-    - name: Install MI200 and MI300 firmware inputs
-      ansible.builtin.copy:
-        src: "{{ item.source }}"
-        dest: "{{ item.destination }}"
-        owner: root
-        group: root
-        mode: "0644"
-      loop:
-        - {source: "{{ cosim_provision_files.mi200_rom }}", destination: /root/roms/mi200.rom}
-        - {source: "{{ cosim_provision_files.mi300_rom }}", destination: /root/roms/mi300.rom}
-        - {source: "{{ cosim_provision_files.mi300_discovery }}", destination: /usr/lib/firmware/amdgpu/mi300_discovery}
-        - {source: "{{ cosim_provision_files.mi350_discovery }}", destination: /usr/lib/firmware/amdgpu/mi350_discovery}
-
-    - name: Create the initial AMD IP discovery file
-      ansible.builtin.file:
-        path: /usr/lib/firmware/amdgpu/ip_discovery.bin
-        state: touch
-        owner: root
-        group: root
-        mode: "0644"
 
     - name: Extract the selected vHost kernel
       ansible.builtin.shell:
@@ -288,12 +294,6 @@
         group: root
         mode: "0644"
         content: "{{ amdgpu_module_info.stdout }}\n"
-
-    - name: Enable the cosim GPU initialization service
-      ansible.builtin.systemd_service:
-        name: cosim-gpu-initialize.service
-        enabled: true
-        daemon_reload: true
 
     - name: Install Python GPU packages
       ansible.builtin.apt:

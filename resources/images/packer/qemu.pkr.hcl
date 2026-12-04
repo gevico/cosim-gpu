@@ -139,7 +139,10 @@ build {
     playbook_file   = var.ansible_playbook
     user            = var.ssh_username
     use_proxy       = true
-    ansible_env_vars = ["ANSIBLE_LOCAL_TEMP=${var.ansible_tmp_dir}"]
+    ansible_env_vars = [
+      "ANSIBLE_LOCAL_TEMP=${var.ansible_tmp_dir}",
+      "ANSIBLE_SSH_CONTROL_PATH_DIR=/tmp/cosim-ansible-cp",
+    ]
     extra_arguments = ["--extra-vars", jsonencode(var.ansible_variables)]
   }
 }

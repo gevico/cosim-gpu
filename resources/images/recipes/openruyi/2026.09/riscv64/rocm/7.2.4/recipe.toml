@@ -22,7 +22,6 @@ playbook = "provision.yml"
 [provision.variables]
 
 [provision.files]
-mi300_discovery = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi300_discovery"
 efi_firmware_code = "build/qemu/pc-bios/edk2-riscv-code.fd"
 efi_firmware_vars = "build/qemu/pc-bios/edk2-riscv-vars.fd"
 

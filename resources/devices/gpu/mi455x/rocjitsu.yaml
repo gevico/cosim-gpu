@@ -3,13 +3,12 @@ version: 1
 recipe:
   simulator: rocjitsu
   kind: rocjitsu-mi455x
-  model: rocjitsu.toml
+  model: rocjitsu-model.yaml
   ready_log: 'vfu: serving AMD Instinct MI455X on {{ socket }}'
   runtime:
     command: |
-      {{ [entry, "--model-config", config, "--vfio-socket", socket] | tojson }}
+      {{ [entry, "--model-config", config, "--output-config", node_dir ~ "/model.json", "--vfio-socket", socket] | tojson }}
   defaults:
-    runtime: {binary: python3}
     memory_regions: []
   requirements:
     memory_map: false
