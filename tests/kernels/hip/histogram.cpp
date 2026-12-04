@@ -2,7 +2,7 @@
 // Keeps the histogram correctness check while avoiding the current
 // atomic path, which still hangs under vfio-user.
 
-#include "../common/test_utils.h"
+#include "../../common/test_utils.h"
 
 #define NUM_BINS 256
 #define BLOCK_SIZE 256

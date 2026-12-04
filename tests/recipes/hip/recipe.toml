@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+
+entry = "run.sh"
+
+[environment]
+HSA_ENABLE_INTERRUPT = "0"
+
+[files]
+"kernels/hip" = "tests/kernels/hip"
+common = "tests/common"
+Makefile = "tests/Makefile"
+
+[[workloads]]
+name = "vector_add"
+source = "tests/kernels/hip/vector_add.cpp"
+pass_pattern = '(?m)^\[PASS\] vector_add \('
+
+[[workloads]]
+name = "gemm"
+source = "tests/kernels/hip/gemm.cpp"
+pass_pattern = '(?m)^\[PASS\] gemm_tiled \('
+
+[[workloads]]
+name = "reduction"
+source = "tests/kernels/hip/reduction.cpp"
+pass_pattern = '(?m)^\[PASS\] reduction \('
+
+[[workloads]]
+name = "transpose"
+source = "tests/kernels/hip/transpose.cpp"
+pass_pattern = '(?m)^\[PASS\] transpose \('
+
+[[workloads]]
+name = "prefix_scan"
+source = "tests/kernels/hip/prefix_scan.cpp"
+pass_pattern = '(?m)^\[PASS\] prefix_scan \('
+
+[[workloads]]
+name = "histogram"
+source = "tests/kernels/hip/histogram.cpp"
+pass_pattern = '(?m)^\[PASS\] histogram \('

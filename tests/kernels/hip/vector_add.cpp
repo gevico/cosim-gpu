@@ -1,7 +1,7 @@
 // Vector addition: C[i] = A[i] + B[i]
 // Basic sanity test for HIP compute on cosim.
 
-#include "../common/test_utils.h"
+#include "../../common/test_utils.h"
 
 __global__ void vector_add(const float* A, const float* B, float* C, int N) {
     int i = blockDim.x * blockIdx.x + threadIdx.x;

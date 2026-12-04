@@ -1,7 +1,7 @@
 // Inclusive prefix sum (scan) using Hillis-Steele algorithm.
 // Tests shared memory, multi-step synchronization, and data dependencies.
 
-#include "../common/test_utils.h"
+#include "../../common/test_utils.h"
 
 #define BLOCK_SIZE 64
 

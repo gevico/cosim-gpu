@@ -2,7 +2,7 @@
 // Keep it single-dispatch because current cosim is unstable across
 // dependent kernel launches in the same process.
 
-#include "../common/test_utils.h"
+#include "../../common/test_utils.h"
 
 #define TILE 16
 

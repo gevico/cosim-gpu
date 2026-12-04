@@ -1,7 +1,7 @@
 // Tiled matrix multiplication using shared memory (LDS).
 // C = A * B, where A is MxK, B is KxN, C is MxN.
 
-#include "../common/test_utils.h"
+#include "../../common/test_utils.h"
 
 #define TILE 16
 
