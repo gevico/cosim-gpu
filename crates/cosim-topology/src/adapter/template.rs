@@ -86,9 +86,13 @@ pub struct TemplateDevice {
     /// Argument template.
     pub command: CommandTemplate,
     /// Output text the device prints after it starts listening.
-    pub ready_log: String,
+    pub ready_log: Option<String>,
+    /// Whether the device exposes a QMP socket probed for readiness.
+    pub qmp: bool,
     /// Model configuration file.
     pub config: Option<PathBuf>,
+    /// Device-owned model input selected by the recipe.
+    pub model_file: Option<PathBuf>,
     /// Simulator configuration entry point.
     pub entry: Option<PathBuf>,
     /// Adapter-specific arguments passed to the template.
@@ -104,33 +108,39 @@ impl TemplateDevice {
             .map(|region| (region.name.clone(), json!(region)))
             .collect::<Map<_, _>>();
         let template_context = json!({"id": device.id, "machine": context.machine.id,
-            "socket": context.socket, "pool": context.pool, "ram": context.layout.ram,
-            "regions": regions, "guest_ranges": context.layout.guest_ranges,
-            "args": self.args, "config": self.config, "entry": self.entry, "model": device.model,
-            "run_dir": context.run_dir, "node_dir": context.node_dir});
+            "socket": context.socket, "qmp": context.qmp, "pool": context.pool,
+            "ram": context.layout.ram, "regions": regions,
+            "guest_ranges": context.layout.guest_ranges, "args": self.args,
+            "config": self.config, "model_file": self.model_file, "entry": self.entry,
+            "model": device.model, "run_dir": context.run_dir, "node_dir": context.node_dir});
+        let mut probes = Vec::new();
+        if let Some(ready_log) = &self.ready_log {
+            let mut env = Environment::new();
+            env.set_undefined_behavior(UndefinedBehavior::Strict);
+            let marker = env
+                .render_str(ready_log, &template_context)
+                .context("render ready_log")?;
+            ensure!(
+                !marker.is_empty() && !marker.contains('\0'),
+                "rendered ready_log must be nonempty text without NUL"
+            );
+            probes.push(Probe::Log {
+                path: context.output_log.to_path_buf(),
+                marker,
+                timeout: None,
+            });
+        }
+        probes.push(Probe::Socket {
+            path: context.socket.to_path_buf(),
+        });
+        if self.qmp {
+            probes.push(Probe::Qmp {
+                path: context.qmp.to_path_buf(),
+            });
+        }
         Ok(Launch {
             argv: self.command.render(&template_context)?,
-            probes: vec![
-                Probe::Log {
-                    path: context.output_log.to_path_buf(),
-                    marker: {
-                        let mut env = Environment::new();
-                        env.set_undefined_behavior(UndefinedBehavior::Strict);
-                        let marker = env
-                            .render_str(&self.ready_log, &template_context)
-                            .context("render ready_log")?;
-                        ensure!(
-                            !marker.is_empty() && !marker.contains('\0'),
-                            "rendered ready_log must be nonempty text without NUL"
-                        );
-                        marker
-                    },
-                    timeout: None,
-                },
-                Probe::Socket {
-                    path: context.socket.to_path_buf(),
-                },
-            ],
+            probes,
         })
     }
 }

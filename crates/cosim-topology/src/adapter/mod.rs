@@ -2,7 +2,6 @@
 
 //! Launch contracts that turn validated nodes into process arguments.
 
-mod qemu_device;
 mod template;
 
 use std::path::{Path, PathBuf};
@@ -12,21 +11,10 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use qemu_device::QemuDevice;
 pub use template::{CommandTemplate, TemplateDevice};
 
 use crate::layout::MemoryLayout;
 use crate::model::{Device, DirectBoot, Disk, DiskFormat, Machine, Vhost};
-
-/// The launch contract of a device process.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "adapter")]
-pub enum Adapter {
-    /// A QEMU device model exported through `x-vfio-user-server`.
-    QemuDevice(QemuDevice),
-    /// A command rendered from a YAML template.
-    Template(TemplateDevice),
-}
 
 /// A readiness condition, checked in order after a process starts.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -136,11 +124,9 @@ pub struct VhostContext<'a> {
 impl Device {
     /// Renders the device arguments and readiness conditions.
     pub fn launch(&self, context: &DeviceContext<'_>) -> Result<Launch> {
-        match &self.adapter {
-            Adapter::QemuDevice(adapter) => adapter.launch(context),
-            Adapter::Template(adapter) => adapter.launch(self, context),
-        }
-        .with_context(|| format!("device {} adapter {}", self.id, self.kind))
+        self.adapter
+            .launch(self, context)
+            .with_context(|| format!("device {} adapter {}", self.id, self.kind))
     }
 }
 
@@ -210,9 +196,4 @@ impl Vhost {
             .collect::<Vec<_>>();
         Value::String(parts.join(" "))
     }
-}
-
-/// Returns QEMU socket option text with commas escaped.
-fn qemu_path(path: &Path) -> String {
-    path.to_string_lossy().replace(',', ",,")
 }

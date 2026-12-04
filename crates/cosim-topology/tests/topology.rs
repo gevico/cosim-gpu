@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use cosim_topology::{
-    Adapter, DeviceContext, DiskFormat, DiskMode, Machine, PageSize, Probe, Topology, VhostContext,
+    DeviceContext, DiskFormat, DiskMode, Machine, PageSize, Probe, Topology, VhostContext,
     VhostDevice, VhostDisk, load_with_workspace,
 };
 use serde_json::json;
@@ -60,7 +60,7 @@ fn resources() -> PathBuf {
 }
 
 #[test]
-fn device_recipe_resolves_simulator_and_preserves_instance_overrides() {
+fn gem5_recipe_resolves_simulator_and_preserves_instance_overrides() {
     let (_directory, root) = tempdir();
     let source = document(
         &root,
@@ -87,9 +87,7 @@ machines:
     assert_eq!(device.pci.vendor_id, Some(0x1002));
     assert_eq!(device.pci.device_id, Some(0x74a0));
     assert_eq!(device.regions[0].size.bytes(), 8 << 30);
-    let Adapter::Template(adapter) = &device.adapter else {
-        panic!("device recipes use the common command renderer");
-    };
+    let adapter = &device.adapter;
     assert_eq!(adapter.args["num_compute_units"], 4);
     assert_eq!(adapter.args["gem5_debug_flags"], json!([]));
     assert!(
@@ -102,8 +100,117 @@ machines:
 }
 
 #[test]
+fn a_recipe_can_use_a_simulator_without_registering_its_name() {
+    let (_directory, root) = tempdir();
+    let library = root.join("resources");
+    write(
+        &library,
+        "simulators/tt-fixture/recipe.toml",
+        "schema = 1\n[source]\npath = 'third_party/tt-fixture'\n\
+         [build]\nentry = 'build.py'\nconfig = 'Release'\nbinary = 'model'\n\
+         [runtime]\n",
+    );
+    for name in ["build.py", "run.py"] {
+        write(&library, &format!("simulators/tt-fixture/{name}"), "");
+    }
+    write(
+        &library,
+        "devices/test/fixture/device.toml",
+        "schema = 1\n[pci]\nvendor_id = 1\ndevice_id = 2\n",
+    );
+    write(&library, "devices/test/fixture/model.json", "{}");
+    write(
+        &library,
+        "devices/test/fixture/backend.yaml",
+        r#"
+version: 1
+recipe:
+  simulator: tt-fixture
+  kind: fixture-model
+  model: model.json
+  ready_log: fixture-ready
+  runtime:
+    command: '{{ ["--config", model_file, "--socket", socket] | tojson }}'
+  defaults: {memory_regions: []}
+  requirements: {memory_map: false, regions: {}}
+  parameters: {}
+"#,
+    );
+    write(
+        &library,
+        "devices/test/second/device.toml",
+        "schema = 1\n[pci]\nvendor_id = 1\ndevice_id = 3\n",
+    );
+    write(
+        &library,
+        "devices/test/second/model.json",
+        "{\"different\":true}",
+    );
+    write(
+        &library,
+        "devices/test/second/backend.yaml",
+        &fs::read_to_string(library.join("devices/test/fixture/backend.yaml")).unwrap(),
+    );
+    let source = document(
+        &root,
+        "machines:\n  - id: m\n    vhost: {use: base}\n    devices:\n      - {id: gpu, recipe: test/fixture/backend}\n      - {id: second, recipe: test/second/backend}\n",
+    );
+    let topology = load_with_workspace(&source, &library, &root).unwrap();
+    let device = &topology.machines[0].devices[0];
+    assert_eq!(
+        serde_json::to_value(&device.model).unwrap(),
+        json!("tt-fixture")
+    );
+    assert!(
+        device
+            .program
+            .binary
+            .ends_with("build/tt-fixture/x86_64/Release/model")
+            || device
+                .program
+                .binary
+                .ends_with("build/tt-fixture/aarch64/Release/model")
+    );
+    let second = &topology.machines[0].devices[1];
+    assert_eq!(second.model, device.model);
+    assert_eq!(second.program.binary, device.program.binary);
+    assert_eq!(device.pci.device_id, Some(2));
+    assert_eq!(second.pci.device_id, Some(3));
+    let config = |device: &cosim_topology::Device| {
+        serde_json::to_value(&device.adapter).unwrap()["config"].clone()
+    };
+    assert_ne!(config(device), config(second));
+    let machine = &topology.machines[0];
+    let paths = Paths::new();
+    let memory = machine.memory_layout(page()).unwrap();
+    for device in &machine.devices {
+        let [socket, qmp, log, node] = paths.device(machine, device.id.as_str());
+        let launch = device
+            .launch(&DeviceContext {
+                machine,
+                layout: &memory,
+                pool: &paths.pool,
+                socket: &socket,
+                qmp: &qmp,
+                output_log: &log,
+                node_dir: &node,
+                run_dir: &paths.run,
+            })
+            .unwrap();
+        assert_eq!(launch.argv[0], "--config");
+        let selected = if device.pci.device_id == Some(2) {
+            "fixture"
+        } else {
+            "second"
+        };
+        assert!(launch.argv[1].ends_with(&format!("devices/test/{selected}/model.json")));
+    }
+}
+
+#[test]
 fn device_recipe_rejects_invalid_parameters_identity_and_paths() {
     for (fields, expected) in [
+        ("checks: {commands: []}", "checks cannot be replaced"),
         ("args: {num_compute_units: 0}", "num_compute_units"),
         ("args: {num_compute_units: 1025}", "num_compute_units"),
         ("args: {num_compute_units: true}", "num_compute_units"),
@@ -163,8 +270,9 @@ fn device_recipe_rejects_parent_traversal_and_escaping_recipe_files() {
         "devices/gpu/mi300x/device.toml",
         "devices/gpu/mi300x/gem5.yaml",
         "devices/gpu/mi300x/gem5.py",
-        "device_simulators/gem5/run.py",
-        "device_simulators/gem5/recipe.toml",
+        "simulators/gem5/run.py",
+        "simulators/gem5/build.py",
+        "simulators/gem5/recipe.toml",
     ] {
         write(
             &library,
@@ -185,8 +293,8 @@ fn device_recipe_rejects_parent_traversal_and_escaping_recipe_files() {
 
     fs::remove_file(&identity).unwrap();
     fs::rename(&outside, &identity).unwrap();
-    let config = library.join("device_simulators/gem5/run.py");
-    let other = library.join("device_simulators/other/configs/model.py");
+    let config = library.join("simulators/gem5/run.py");
+    let other = library.join("simulators/other/configs/model.py");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     fs::rename(&config, &other).unwrap();
     std::os::unix::fs::symlink(&other, &config).unwrap();
@@ -267,9 +375,7 @@ machines:
             .to_string_lossy()
             .into_owned()
     );
-    let Adapter::Template(adapter) = &device.adapter else {
-        panic!("declared kinds use command templates");
-    };
+    let adapter = &device.adapter;
     assert_eq!(
         adapter.config.as_deref(),
         Some(workspace.join("third_party/gem5/device.py").as_path())
@@ -386,9 +492,7 @@ machines:
     );
     assert_eq!(device.program.env["MODE"], "base");
     assert_eq!(device.program.env["EXTRA"], "1");
-    let Adapter::Template(adapter) = &device.adapter else {
-        panic!("declared kinds use command templates");
-    };
+    let adapter = &device.adapter;
     assert_eq!(
         adapter.config.as_deref(),
         Some(root.join("config/model.json").as_path())
@@ -467,13 +571,18 @@ fn import_and_template_errors_name_their_cause() {
 
     write(
         root,
-        "builtin.yaml",
-        "version: 1\nkinds:\n  qemu-device: {role: device, model: qemu, argv: [x]}\n",
+        "dup-kind.yaml",
+        "version: 1\nkinds:\n  k: {role: device, model: qemu, argv: [x]}\n",
     );
-    let builtin = failure(cosim_topology::load(&root.join("builtin.yaml"), root));
+    write(
+        root,
+        "dup-kind-2.yaml",
+        "version: 1\nimports: [dup-kind.yaml]\nkinds:\n  k: {role: device, model: qemu, argv: [y]}\n",
+    );
+    let duplicate_kind = failure(cosim_topology::load(&root.join("dup-kind-2.yaml"), root));
     assert!(
-        builtin.contains("cannot replace built-in kind"),
-        "{builtin}"
+        duplicate_kind.contains("duplicate kind k"),
+        "{duplicate_kind}"
     );
 
     write(root, "machines/m.yaml", "version: 1\n");
@@ -533,7 +642,7 @@ fn validation_rejects_inconsistent_declarations() {
         (
             "",
             "[{kind: model, runtime: {binary: m}}]",
-            "custom device commands require ready_log",
+            "device requires ready_log or qmp probe",
         ),
         (
             "",
@@ -548,18 +657,8 @@ fn validation_rejects_inconsistent_declarations() {
         ),
         (
             "",
-            "[{kind: qemu-device, runtime: {binary: q}, args: {device: {}}}]",
-            "args.device.driver",
-        ),
-        (
-            "",
-            "[{kind: qemu-device, args: {device: {driver: edu}}}]",
+            "[{kind: model, qmp: true}]",
             "runtime.binary is required",
-        ),
-        (
-            "",
-            "[{kind: qemu-device, runtime: {binary: q}, args: {device: {driver: edu}, bus: x}}]",
-            "unknown field `bus`",
         ),
         (
             "",
@@ -865,7 +964,7 @@ impl Paths {
 }
 
 #[test]
-fn builtin_adapters_render_pool_offsets_and_readiness() {
+fn gem5_adapter_renders_command_and_readiness() {
     let topology = cosim_topology::load(
         &resources().join("machines/mixed-models.yaml"),
         &resources(),
@@ -914,7 +1013,7 @@ fn builtin_adapters_render_pool_offsets_and_readiness() {
     let config = launch
         .argv
         .iter()
-        .position(|arg| arg.ends_with("device_simulators/gem5/run.py"))
+        .position(|arg| arg.ends_with("simulators/gem5/run.py"))
         .unwrap();
     assert_eq!(launch.argv[config + 1], "--model-config");
     assert!(launch.argv[config + 2].ends_with("devices/gpu/mi300x/gem5.yaml"));
@@ -943,15 +1042,29 @@ fn builtin_adapters_render_pool_offsets_and_readiness() {
             },
         ]
     );
+}
 
+#[test]
+fn qemu_adapter_renders_command_and_readiness() {
+    let topology = cosim_topology::load(
+        &resources().join("machines/mixed-models.yaml"),
+        &resources(),
+    )
+    .unwrap();
+    let machine = &topology.machines[0];
+    let layout = machine.memory_layout(page()).unwrap();
+    let paths = Paths::new();
     let edu = &machine.devices[2];
     let [socket, qmp, log, node] = paths.device(machine, edu.id.as_str());
     let context = DeviceContext {
+        machine,
+        layout: &layout,
+        pool: &paths.pool,
         socket: &socket,
         qmp: &qmp,
         output_log: &log,
         node_dir: &node,
-        ..context
+        run_dir: &paths.run,
     };
     let launch = edu.launch(&context).unwrap();
     let qmp_text = format!(
@@ -969,7 +1082,7 @@ fn builtin_adapters_render_pool_offsets_and_readiness() {
 }
 
 #[test]
-fn rocjitsu_recipe_uses_its_runtime_entry() {
+fn rocjitsu_recipe_resolves_its_runtime_and_identity() {
     let (_directory, root) = tempdir();
     let source = document(
         &root,
@@ -984,11 +1097,28 @@ machines:
     let topology = load_with_workspace(&source, &resources(), &root).unwrap();
     let machine = &topology.machines[0];
     let device = &machine.devices[0];
-    assert_eq!(device.model, cosim_topology::DeviceModel::Rocjitsu);
+    assert_eq!(device.model.as_str(), "rocjitsu");
     assert_eq!(device.pci.device_id, Some(0x75c1));
     assert!(device.regions.is_empty());
     assert_eq!(device.program.binary, "python3");
 
+    assert!(
+        serde_json::to_value(&device.adapter).unwrap()["config"]
+            .as_str()
+            .unwrap()
+            .ends_with("devices/gpu/mi455x/rocjitsu.yaml")
+    );
+}
+
+#[test]
+fn rocjitsu_adapter_renders_command_and_readiness() {
+    let topology = cosim_topology::load(
+        &resources().join("machines/ubuntu-mi455x.yaml"),
+        &resources(),
+    )
+    .unwrap();
+    let machine = &topology.machines[0];
+    let device = &machine.devices[0];
     let paths = Paths::new();
     let [socket, qmp, log, node] = paths.device(machine, device.id.as_str());
     let layout = machine.memory_layout(page()).unwrap();
@@ -1004,12 +1134,17 @@ machines:
             run_dir: &paths.run,
         })
         .unwrap();
-    assert!(launch.argv[0].ends_with("resources/device_simulators/rocjitsu/run.py"));
+    assert!(launch.argv[0].ends_with("resources/simulators/rocjitsu/run.py"));
     assert_eq!(launch.argv[1], "--model-config");
     assert!(launch.argv[2].ends_with("resources/devices/gpu/mi455x/rocjitsu.yaml"));
     assert_eq!(
         launch.argv[3..],
-        ["--vfio-socket", socket.to_str().unwrap()]
+        [
+            "--output-config",
+            node.join("model.json").to_str().unwrap(),
+            "--vfio-socket",
+            socket.to_str().unwrap()
+        ]
     );
     assert_eq!(
         launch.probes,
@@ -1227,4 +1362,70 @@ fn riscv_vhost_maps_shared_ram_at_the_virt_dram_base() {
         layout.regions_of(&machine.devices[0].id)[0].offset,
         4u64 << 30
     );
+}
+
+#[test]
+fn overlays_patch_machines_and_devices_without_modifying_base() {
+    let (_directory, root) = tempdir();
+    let overlay = write(
+        &root,
+        "ci-overlay.yaml",
+        r#"
+version: 1
+machines:
+  - id: m0
+    vhost: {memory: 4G, cpus: 2}
+    devices:
+      - use: mi300x
+        memory_regions: [{name: vram, size: 4G, align: 2M}]
+"#,
+    );
+    let topology = cosim_topology::load_with_overlays(
+        &resources().join("machines/single-gpu.yaml"),
+        &[overlay],
+        &resources(),
+        &root,
+    )
+    .unwrap();
+    let machine = &topology.machines[0];
+    assert_eq!(machine.vhost.memory.bytes(), 4 << 30);
+    assert_eq!(machine.vhost.cpus.get(), 2);
+    assert_eq!(machine.devices[0].regions[0].size.bytes(), 4 << 30);
+    assert_eq!(machine.devices[0].compute.isa.as_deref(), Some("gfx942"));
+
+    let replace = write(
+        &root,
+        "replace-device.yaml",
+        r#"
+version: 1
+imports: [devices/pci/qemu-edu.yaml]
+machines:
+  - id: m0
+    devices:
+      - {id: edu0, use: qemu-edu}
+"#,
+    );
+    let replaced = cosim_topology::load_with_overlays(
+        &resources().join("machines/single-gpu.yaml"),
+        &[replace],
+        &resources(),
+        &root,
+    )
+    .unwrap();
+    assert_eq!(replaced.machines[0].devices.len(), 1);
+    assert_eq!(replaced.machines[0].devices[0].id.as_str(), "edu0");
+    assert_eq!(replaced.machines[0].devices[0].model.as_str(), "qemu");
+
+    let bad = write(
+        &root,
+        "bad-overlay.yaml",
+        "version: 1\nmachines:\n  - id: missing\n    vhost: {cpus: 1}\n",
+    );
+    let error = failure(cosim_topology::load_with_overlays(
+        &resources().join("machines/single-gpu.yaml"),
+        &[bad],
+        &resources(),
+        &root,
+    ));
+    assert!(error.contains("unknown machine missing"), "{error}");
 }

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use cosim_topology::{
-    ByteSize, DeviceContext, DeviceModel, Disk, DiskFormat, DiskMode, Identifier, Launch, Machine,
-    MemoryLayout, Probe, Program, Topology, VhostContext, VhostDevice, VhostDisk,
+    ByteSize, DeviceContext, Disk, DiskFormat, DiskMode, Identifier, Launch, Machine, MemoryLayout,
+    Probe, Program, Topology, VhostContext, VhostDevice, VhostDisk,
 };
 use nix::unistd::{self, AccessFlags};
 use serde::Serialize;
@@ -52,8 +52,6 @@ pub struct MachinePlan {
     pub disks: Vec<DiskPlan>,
     /// Remote agent reserved for distributed execution.
     pub placement: Option<String>,
-    /// Distinct driver load commands suggested by devices.
-    pub guest_hints: Vec<String>,
 }
 
 /// A disk source and the file its vHost opens.
@@ -182,7 +180,7 @@ fn plan_machine(
                 machine: index,
                 role: NodeRole::Device,
                 program: &device.program,
-                qemu: device.model == DeviceModel::Qemu,
+                qemu: device.model.as_str() == "qemu",
                 launch,
                 directory,
                 output_log,
@@ -239,23 +237,12 @@ fn plan_machine(
         },
         env,
     )?);
-    let mut guest_hints = Vec::new();
-    for hint in machine
-        .devices
-        .iter()
-        .filter_map(|device| device.guest_hints.modprobe.as_ref())
-    {
-        if !guest_hints.contains(hint) {
-            guest_hints.push(hint.clone());
-        }
-    }
     Ok(MachinePlan {
         id: machine.id.clone(),
         pool,
         memory,
         disks,
         placement: machine.placement.clone(),
-        guest_hints,
     })
 }
 

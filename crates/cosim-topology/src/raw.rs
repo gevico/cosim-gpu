@@ -9,7 +9,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::model::{DeviceModel, DiskBus, DiskFormat, GuestHints, Pci, Role};
+use crate::model::{
+    Compute, DeviceGuest, DeviceModel, DiskBus, DiskFormat, GuestHints, ModelChecks, Pci, Role,
+    ShutdownMode,
+};
 use crate::size::ByteSize;
 
 /// A topology document.
@@ -50,6 +53,8 @@ pub(crate) struct Kind {
     pub(crate) argv: Vec<String>,
     pub(crate) command: Option<String>,
     pub(crate) max_devices: Option<usize>,
+    #[serde(default)]
+    pub(crate) qmp: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -159,8 +164,10 @@ pub(crate) struct Device {
     pub(crate) count: Option<usize>,
     pub(crate) kind: Option<String>,
     pub(crate) config: Option<PathBuf>,
+    pub(crate) model_file: Option<PathBuf>,
     pub(crate) entry: Option<PathBuf>,
     pub(crate) ready_log: Option<String>,
+    pub(crate) qmp: Option<bool>,
     #[serde(default)]
     pub(crate) runtime: Runtime,
     #[serde(default)]
@@ -168,9 +175,17 @@ pub(crate) struct Device {
     #[serde(default)]
     pub(crate) pci: Pci,
     #[serde(default)]
+    pub(crate) compute: Compute,
+    #[serde(default)]
+    pub(crate) guest: DeviceGuest,
+    #[serde(default)]
+    pub(crate) shutdown: ShutdownMode,
+    #[serde(default)]
     pub(crate) args: Map<String, Value>,
     #[serde(default)]
     pub(crate) guest_hints: GuestHints,
+    #[serde(default)]
+    pub(crate) checks: ModelChecks,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

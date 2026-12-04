@@ -8,18 +8,128 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::loader::merge;
+use crate::model::DiskFormat;
 use crate::raw;
 use crate::size::ByteSize;
+
+/// Runtime metadata read from `resources/images/recipes/<id>/recipe.toml`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ImageSpec {
+    /// Five-part recipe identifier.
+    pub id: String,
+    /// Linux distribution name.
+    pub distribution: String,
+    /// Distribution release.
+    pub release: String,
+    /// Guest CPU architecture (`x86_64`, `aarch64`, or `riscv64`).
+    pub architecture: String,
+    /// Software stack name.
+    pub software: String,
+    /// Software stack version.
+    pub software_release: String,
+    /// Format of the built root disk image.
+    pub disk_format: DiskFormat,
+    /// Optional direct-boot kernel filename inside the image bundle.
+    pub kernel_file: Option<String>,
+    /// All non-disk result filenames expected inside the image bundle.
+    pub result_files: Vec<String>,
+    /// Output bundle directory under `<workspace>/build/images/<id>`.
+    pub artifact_directory: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct RawImageRecipe {
+    schema: u32,
+    provision: RawImageProvision,
+    #[serde(default)]
+    result: RawImageResult,
+}
+
+#[derive(Deserialize)]
+struct RawImageProvision {
+    disk_format: DiskFormat,
+}
+
+#[derive(Default, Deserialize)]
+struct RawImageResult {
+    kernel: Option<String>,
+    #[serde(default)]
+    files: Vec<RawImageResultFile>,
+}
+
+#[derive(Deserialize)]
+struct RawImageResultFile {
+    name: String,
+}
+
+/// Reads the runtime bundle contract of an image recipe without invoking Python.
+pub fn load_image_recipe(workspace: &Path, identifier: &str) -> Result<ImageSpec> {
+    let rel = relative(identifier, 5).context("image recipe id")?;
+    let parts: Vec<&str> = identifier.split('/').collect();
+    let (distribution, release, architecture, software, software_release) =
+        (parts[0], parts[1], parts[2], parts[3], parts[4]);
+    ensure!(
+        matches!(architecture, "x86_64" | "aarch64" | "riscv64"),
+        "unsupported image recipe architecture: {architecture}"
+    );
+    let root = workspace.join("resources/images/recipes");
+    let recipe_file = root.join(&rel).join("recipe.toml");
+    let raw: RawImageRecipe = read(&root, &recipe_file)?;
+    ensure!(
+        raw.schema == 2,
+        "unsupported image recipe schema {} in {}",
+        raw.schema,
+        recipe_file.display()
+    );
+    let mut result_files = Vec::with_capacity(raw.result.files.len());
+    for file in raw.result.files {
+        relative(&file.name, 1).context("image recipe result file")?;
+        result_files.push(file.name);
+    }
+    if let Some(kernel) = &raw.result.kernel {
+        relative(kernel, 1).context("image recipe result kernel")?;
+        ensure!(
+            result_files.iter().any(|name| name == kernel),
+            "image recipe result.kernel {kernel:?} must be listed in result.files"
+        );
+    }
+    Ok(ImageSpec {
+        id: identifier.to_owned(),
+        distribution: distribution.to_owned(),
+        release: release.to_owned(),
+        architecture: architecture.to_owned(),
+        software: software.to_owned(),
+        software_release: software_release.to_owned(),
+        disk_format: raw.provision.disk_format,
+        kernel_file: raw.result.kernel,
+        result_files,
+        artifact_directory: workspace.join("build/images").join(rel),
+    })
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
     schema: u32,
     pci: Map<String, Value>,
+    #[serde(default)]
+    compute: crate::model::Compute,
+    #[serde(default)]
+    guest: RawDeviceGuest,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDeviceGuest {
+    initialize: Option<String>,
+    #[serde(default)]
+    files: BTreeMap<String, String>,
+    #[serde(default)]
+    unset: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -33,6 +143,8 @@ pub(crate) struct Backend {
     defaults: Value,
     requirements: Requirements,
     parameters: BTreeMap<String, Parameter>,
+    #[serde(default)]
+    checks: crate::model::ModelChecks,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -100,15 +212,35 @@ struct Source {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(dead_code, reason = "build fields are consumed by the host builder")]
 struct Build {
+    entry: String,
     config: String,
     binary: String,
+    files: Option<Vec<String>>,
+    arguments: Option<Vec<String>>,
+    inputs: Option<Vec<String>>,
+    output: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Runtime {
-    entry: String,
+    entry: Option<String>,
+    binary: Option<String>,
+    #[expect(dead_code, reason = "consumed by host/CI runtime restoration")]
+    #[serde(default)]
+    needs_source: bool,
+    #[serde(default)]
+    shutdown: crate::model::ShutdownMode,
+}
+
+fn normalize_arch(value: &str) -> String {
+    match value.to_ascii_lowercase().as_str() {
+        "arm64" => "aarch64".to_owned(),
+        "amd64" => "x86_64".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 /// Loads one backend and validates the final instance after template expansion.
@@ -139,35 +271,71 @@ pub(crate) fn expand(
         "device recipe {identifier} requires vhost.memory_map"
     );
     let simulator_path = relative(&backend.simulator, 1).context("simulator recipe")?;
-    let simulator_root = resources.join("device_simulators");
+    let simulator_root = resources.join("simulators");
     let simulator_dir = contained(&simulator_root, &simulator_root.join(simulator_path))?;
     let simulator: Simulator = read(&simulator_dir, &simulator_dir.join("recipe.toml"))?;
     ensure!(simulator.schema == 1, "unsupported simulator recipe schema");
-    relative(&simulator.source.path, 2).context("simulator source")?;
+    relative(&simulator.source.path, 0).context("simulator source")?;
     relative(&simulator.build.config, 1).context("simulator build config")?;
     relative(&simulator.build.binary, 1).context("simulator binary")?;
-    let entry = contained(
-        &simulator_dir,
-        &simulator_dir.join(relative(&simulator.runtime.entry, 1).context("simulator entry")?),
-    )?;
     contained(
+        &simulator_dir,
+        &simulator_dir.join(relative(&simulator.build.entry, 1).context("build entry")?),
+    )?;
+    let entry = simulator
+        .runtime
+        .entry
+        .as_deref()
+        .map(|name| {
+            contained(
+                &simulator_dir,
+                &simulator_dir.join(relative(name, 1).context("simulator entry")?),
+            )
+        })
+        .transpose()?;
+    let model_file = contained(
         directory,
         &directory.join(relative(&backend.model, 1).context("device model")?),
     )?;
+    let default_arch = match std::env::var("COSIM_HOST_ARCH") {
+        Ok(arch) if !arch.is_empty() => normalize_arch(&arch),
+        _ => normalize_arch(std::env::consts::ARCH),
+    };
     let host_arch = value
         .get("host_arch")
         .and_then(Value::as_str)
-        .unwrap_or(std::env::consts::ARCH);
+        .map(normalize_arch)
+        .unwrap_or(default_arch);
     ensure!(
-        matches!(host_arch, "x86_64" | "aarch64"),
+        matches!(host_arch.as_str(), "x86_64" | "aarch64"),
         "host_arch must be x86_64 or aarch64"
     );
-    let binary = workspace
-        .join("build")
-        .join(&backend.simulator)
-        .join(host_arch)
-        .join(&simulator.build.config)
-        .join(&simulator.build.binary);
+    let output = if let Some(output) = &simulator.build.output {
+        let path = relative(output, 0).context("simulator output")?;
+        ensure!(
+            path.starts_with("build") && path.components().count() > 1,
+            "simulator output must stay under build/"
+        );
+        workspace.join(path)
+    } else {
+        workspace
+            .join("build")
+            .join(&backend.simulator)
+            .join(&host_arch)
+            .join(&simulator.build.config)
+    };
+    let filename = simulator.build.binary.replace("{host_arch}", &host_arch);
+    let binary = output.join(relative(&filename, 1).context("simulator binary")?);
+    let launch_binary = match simulator.runtime.binary.as_deref() {
+        Some(name) => {
+            ensure!(
+                !name.is_empty() && !name.contains('\0'),
+                "simulator runtime binary must be nonempty text without NUL"
+            );
+            json!(name)
+        }
+        None => json!(binary),
+    };
     let expected_pci = backend.defaults.get("pci").cloned();
     for (name, parameter) in &backend.parameters {
         parameter.check(&parameter.default_value(), name)?;
@@ -177,14 +345,61 @@ pub(crate) fn expand(
         .iter()
         .map(|(name, parameter)| (name.clone(), parameter.default_value()))
         .collect::<Map<_, _>>();
-    let mut base = json!({"kind": backend.kind, "entry": entry, "config": config, "ready_log": backend.ready_log,
-        "runtime": {"binary": binary}, "args": defaults, "pci": identity.pci});
+    let expected_checks = serde_json::to_value(&backend.checks)?;
+    let initialize = identity
+        .guest
+        .initialize
+        .as_deref()
+        .map(|name| {
+            contained(
+                directory,
+                &directory.join(relative(name, 1).context("device guest initialize")?),
+            )
+        })
+        .transpose()?;
+    let mut guest_files = BTreeMap::new();
+    for (name, source) in &identity.guest.files {
+        relative(name, 1).context("device guest file name")?;
+        let rel = relative(source, 0).context("device guest file path")?;
+        let local = directory.join(&rel);
+        let resolved = if local.exists() {
+            contained(directory, &local)?
+        } else {
+            workspace.join(&rel)
+        };
+        guest_files.insert(name.clone(), resolved);
+    }
+    let expected_guest = serde_json::to_value(&crate::model::DeviceGuest {
+        initialize,
+        files: guest_files,
+        unset: identity.guest.unset,
+    })?;
+    let expected_compute = serde_json::to_value(&identity.compute)?;
+    let expected_shutdown = serde_json::to_value(simulator.runtime.shutdown)?;
+    let mut base = json!({"kind": backend.kind, "entry": entry, "config": config, "model_file": model_file, "checks": expected_checks.clone(), "ready_log": backend.ready_log,
+        "compute": expected_compute.clone(), "guest": expected_guest.clone(), "shutdown": expected_shutdown.clone(),
+        "runtime": {"binary": launch_binary, "env": {"COSIM_SIMULATOR_BINARY": binary}}, "args": defaults, "pci": identity.pci});
     merge(&mut base, backend.defaults);
     merge(&mut base, value.take());
     ensure!(
-        base.get("entry") == Some(&json!(entry)) && base.get("config") == Some(&json!(config)),
+        base.get("entry") == Some(&json!(entry))
+            && base.get("config") == Some(&json!(config))
+            && base.get("model_file") == Some(&json!(model_file)),
         "recipe entry and model configuration cannot be replaced"
     );
+    ensure!(
+        base.get("checks") == Some(&expected_checks),
+        "recipe checks cannot be replaced"
+    );
+    ensure!(
+        base.get("compute") == Some(&expected_compute)
+            && base.get("guest") == Some(&expected_guest)
+            && base.get("shutdown") == Some(&expected_shutdown),
+        "device compute, guest and simulator shutdown contracts cannot be replaced"
+    );
+    if entry.is_none() {
+        base.as_object_mut().unwrap().remove("entry");
+    }
     let args = base
         .get("args")
         .and_then(Value::as_object)
@@ -262,6 +477,7 @@ pub(crate) fn expand(
         argv: Vec::new(),
         command: Some(command),
         max_devices: None,
+        qmp: false,
     };
     *value = base;
     Ok(Some((backend.kind, kind)))
@@ -283,7 +499,7 @@ fn relative(value: &str, levels: usize) -> Result<PathBuf> {
             && value
                 .split('/')
                 .all(|part| !matches!(part, "" | "." | ".."))
-            && path.components().count() == levels
+            && (levels == 0 || path.components().count() == levels)
             && path.components().all(|c| matches!(c, Component::Normal(_))),
         "expected a {levels}-level relative recipe path: {value}"
     );
