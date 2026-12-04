@@ -76,7 +76,7 @@ Running this machine
 .. code-block:: bash
 
    # Validate and preview only
-   just run-cli validate resources/machines/host-only.yaml
+   just check-topology resources/machines/host-only.yaml
    just run-topology resources/machines/host-only.yaml --dry-run
    # Run for one second and end the session (the host is paused)
    just run-topology-dev resources/machines/host-only.yaml --run-for 1

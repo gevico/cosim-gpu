@@ -93,12 +93,6 @@ templates:
         {% set ranges = ranges + [{"start": 4294967296, "size": ram.size - low}] %}
       {% endif %}
       {{ ranges | tojson }}
-  vhost-x86-rocm:
-    use: vhost-x86
-    image: ubuntu/24.04/x86_64/rocm/7.0
-    cmdline: >-
-      console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu
-    root_bus: virtio
   vhost-arm:
     use: qemu-vhost
     machine: virt,gic-version=3

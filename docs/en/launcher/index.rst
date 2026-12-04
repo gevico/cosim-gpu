@@ -28,7 +28,6 @@ Chapter Contents
    session_lifecycle
    rust_workspace
    debugging_sessions
-   legacy_launcher
 
 Recommended Reading Path
 -------------------------
@@ -36,7 +35,6 @@ Recommended Reading Path
 - First use: read :doc:`cli`, then :doc:`yaml_pipeline` to see how input documents become a plan.
 - Startup or shutdown failures: :doc:`session_lifecycle` and :doc:`debugging_sessions`.
 - Launcher development: :doc:`rust_workspace` covers the crate split and adapter extension points.
-- Legacy scripts: :doc:`legacy_launcher` describes the old path and its boundaries.
 
 Related Chapters
 -----------------

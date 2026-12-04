@@ -52,10 +52,10 @@ QEMU、gem5、Rust 与拓扑相关任务在 Linux 主机上原生运行；其他
 
 .. code-block:: bash
 
-   just check
+   just check-all
 
 该任务依次运行 ``just check-patch``、ShellCheck、``just check-maintainers``
-和 ``just check-cosim``。也可以单独运行其中一项：
+和 ``just check-rust``。也可以单独运行其中一项：
 
 .. code-block:: bash
 

@@ -28,9 +28,6 @@ recipe:
       align: 2M
     pci:
       msix_vectors: 256
-    guest_hints:
-      modprobe: amdgpu ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0
-        discovery=2
   requirements:
     memory_map: true
     regions:
@@ -45,6 +42,12 @@ recipe:
     gem5_debug_flags:
       type: string-list
       default: []
+  checks:
+    sources:
+      - resources/devices/gpu/mi300x/check_gem5.py
+      - third_party/gem5/tests/mi300x/verify.py
+    commands:
+      - [python3, resources/devices/gpu/mi300x/check_gem5.py]
   model: gem5.py
 templates:
   mi300x:

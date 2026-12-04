@@ -3,7 +3,6 @@
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 from dataclasses import replace
 
@@ -48,7 +47,7 @@ def input_fingerprint(
             "qemu_img_sha256": tools.qemu_img_sha256,
             "python": sys.version.split()[0],
         },
-        "epoch": os.environ.get("COSIM_ROCM_IMAGE_EPOCH", "1"),
+        "epoch": os.environ.get("COSIM_IMAGE_CACHE_EPOCH", "1"),
     }
     return {"inputs": inputs, "input_key": digest_json(inputs)}
 
@@ -81,7 +80,7 @@ def reusable_input_issues(
     }
     if stored.get("base") != expected_base:
         issues.append("base image identity changed")
-    if stored.get("epoch") != os.environ.get("COSIM_ROCM_IMAGE_EPOCH", "1"):
+    if stored.get("epoch") != os.environ.get("COSIM_IMAGE_CACHE_EPOCH", "1"):
         issues.append("image build epoch changed")
     toolchain = stored.get("toolchain")
     if (
@@ -112,6 +111,19 @@ def reusable_input_issues(
     return issues
 
 
+_IMAGE_MODULES = (
+    ("image builder", "resources/images/builder.py"),
+    ("recipe loader", "resources/images/recipe.py"),
+    ("process runner", "resources/images/process.py"),
+    ("toolchain manager", "resources/images/toolchain.py"),
+    ("bundle manager", "resources/images/bundle.py"),
+    ("image errors", "resources/images/errors.py"),
+    ("fingerprint helper", "resources/images/fingerprint.py"),
+    ("identity helper", "resources/images/identity.py"),
+    ("image CLI", "resources/images/cli.py"),
+)
+
+
 def _input_candidates(
     workspace: Path,
     recipe: ImageRecipe,
@@ -125,39 +137,7 @@ def _input_candidates(
     ]
     candidates.extend([
         ("resources/images/requirements.txt", workspace / ANSIBLE_REQUIREMENTS),
-        (
-            "resources/images/builder.py",
-            workspace / "resources/images/builder.py",
-        ),
-        (
-            "resources/images/recipe.py",
-            workspace / "resources/images/recipe.py",
-        ),
-        (
-            "resources/images/process.py",
-            workspace / "resources/images/process.py",
-        ),
-        (
-            "resources/images/toolchain.py",
-            workspace / "resources/images/toolchain.py",
-        ),
-        (
-            "resources/images/bundle.py",
-            workspace / "resources/images/bundle.py",
-        ),
-        (
-            "resources/images/errors.py",
-            workspace / "resources/images/errors.py",
-        ),
-        (
-            "resources/images/fingerprint.py",
-            workspace / "resources/images/fingerprint.py",
-        ),
-        (
-            "resources/images/identity.py",
-            workspace / "resources/images/identity.py",
-        ),
-        ("resources/images/cli.py", workspace / "resources/images/cli.py"),
+        *((name, workspace / name) for _, name in _IMAGE_MODULES),
         *recipe_source_files(workspace, recipe),
         *recipe.provision_files.items(),
     ])
@@ -168,15 +148,7 @@ def missing_inputs(workspace: Path, recipe: ImageRecipe) -> list[str]:
     sources: list[tuple[str, Path]] = [
         ("Packer templates", workspace / PACKER_ROOT),
         ("Ansible requirements", workspace / ANSIBLE_REQUIREMENTS),
-        ("image builder", workspace / "resources/images/builder.py"),
-        ("recipe loader", workspace / "resources/images/recipe.py"),
-        ("process runner", workspace / "resources/images/process.py"),
-        ("toolchain manager", workspace / "resources/images/toolchain.py"),
-        ("bundle manager", workspace / "resources/images/bundle.py"),
-        ("image errors", workspace / "resources/images/errors.py"),
-        ("fingerprint helper", workspace / "resources/images/fingerprint.py"),
-        ("identity helper", workspace / "resources/images/identity.py"),
-        ("image CLI", workspace / "resources/images/cli.py"),
+        *((label, workspace / name) for label, name in _IMAGE_MODULES),
         ("recipe playbook", recipe.playbook_file),
         ("recipe metadata", recipe.recipe_file),
         *recipe.provision_files.items(),
@@ -198,23 +170,12 @@ def missing_inputs(workspace: Path, recipe: ImageRecipe) -> list[str]:
 
 
 def missing_recipe_files(workspace: Path, recipe: ImageRecipe) -> list[str]:
-    names = [
-        "resources/images/builder.py",
-        "resources/images/recipe.py",
-        "resources/images/process.py",
-        "resources/images/toolchain.py",
-        "resources/images/bundle.py",
-        "resources/images/errors.py",
-        "resources/images/fingerprint.py",
-        "resources/images/identity.py",
-        "resources/images/cli.py",
-    ]
     paths = [
         workspace / PACKER_ROOT / "qemu.pkr.hcl",
         workspace / ANSIBLE_REQUIREMENTS,
         recipe.recipe_file,
         recipe.playbook_file,
-        *(workspace / name for name in names),
+        *(workspace / name for _, name in _IMAGE_MODULES),
     ]
     return [str(path) for path in paths if not path.is_file()]
 
@@ -223,37 +184,16 @@ def recipe_source_files(
     workspace: Path,
     recipe: ImageRecipe,
 ) -> list[tuple[str, Path]]:
-    relative_directory = recipe.directory.relative_to(workspace)
-    result = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"safe.directory={workspace.resolve()}",
-            "-C",
-            str(workspace),
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--",
-            relative_directory.as_posix(),
-        ],
-        capture_output=True,
-        check=False,
+    # Provisioning inputs are explicit; regression profiles and guest test setup
+    # are runtime dependencies and must not invalidate a built image.
+    paths = {recipe.recipe_file, recipe.playbook_file}
+    paths.update(
+        path
+        for path in recipe.provision_files.values()
+        if path.resolve().is_relative_to(recipe.directory.resolve())
     )
-    if result.returncode != 0:
-        detail = result.stderr.decode(errors="replace").strip()
-        raise ImageError(f"cannot enumerate image recipe files: {detail}")
-    paths = [
-        Path(os.fsdecode(name))
-        for name in result.stdout.split(b"\0")
-        if name
-    ]
     return [
-        (path.as_posix(), workspace / path)
-        for path in sorted(paths)
-        if (workspace / path).is_file()
+        (path.relative_to(workspace).as_posix(), path) for path in sorted(paths)
     ]
 
 

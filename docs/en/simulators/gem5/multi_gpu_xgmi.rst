@@ -68,7 +68,7 @@ Launch Example
 
    # Two GPUs in one process with mesh XGMI (direct gem5 invocation, not YAML)
    build/gem5/x86_64/VEGA_X86/gem5.opt \
-     resources/device_simulators/gem5/run.py \
+     resources/simulators/gem5/run.py \
      --model-config resources/devices/gpu/mi300x/gem5.yaml \
      --num-gpus=2 --xgmi-topology=mesh \
      --socket-path=/tmp/gem5-mi300x --shmem-path=/mi300x-vram

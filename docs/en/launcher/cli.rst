@@ -22,17 +22,20 @@ Subcommands
      - Main arguments
      - Output and effect
    * - ``validate``
-     - topology, ``--assets``
+     - topology, ``--overlay``, ``--assets``
      - Validates documents, identifiers and memory layouts; ``--assets`` also checks local input files. Prints the machine and device counts on success.
+   * - ``inspect``
+     - topology, ``--overlay``
+     - Prints the resolved topology as JSON (including device ``compute``/``guest`` metadata) without checking assets or launching processes.
    * - ``graph``
-     - topology
+     - topology, ``--overlay``
      - Prints machines and device connections as a Mermaid flowchart.
    * - ``schema``
      - none
      - Prints the JSON Schema of topology documents.
    * - ``run``
-     - topology, directory and run options
-     - Starts and supervises the session, printing event lines and the final verdict.
+     - topology, ``--overlay``, directory and run options
+     - Checks built image bundles, prints image provenance, starts and supervises the session, printing event lines and the final verdict.
    * - ``clean``
      - run directory
      - Removes the session resources listed in ``manifest.json`` and keeps the logs.
@@ -46,6 +49,9 @@ Run Options
    * - Option
      - Default
      - Description
+   * - ``--overlay``
+     - none (repeatable)
+     - Recursively patches matching machines by ``id`` and devices by ``id``/``use`` (accepted by ``validate``, ``inspect``, ``graph`` and ``run``).
    * - ``--dry-run``
      - off
      - Resolves image recipes and prints the launch plan without building images or starting processes.
@@ -93,6 +99,7 @@ Typical Workflows
 Events, Exit Codes and the Verdict
 -----------------------------------
 
+- On session start, the launcher prints the run directory and each selected image's input hash, disk hash and build timestamp (``image: <id> (input=..., disk=..., built=...)``); missing image bundles fail fast and point to ``just build-image``.
 - The session prints ``started``, ``ready``, ``exited`` and ``stopped`` event lines while it runs.
 - The first SIGINT or SIGTERM requests graceful shutdown; later signals skip the remaining grace periods.
 - Exit code: 0 when the verdict is ``PASS``, 1 otherwise; command-line and loading errors also return 1.

@@ -162,7 +162,7 @@ cosim 下 VRAM 由共享内存支撑，驱动的 VRAM 写入绕过 gem5，``AMDG
 
 .. code-block:: bash
 
-   just run-launch --gem5-debug AMDGPUDevice,PM4PacketProcessor
+   just run-topology resources/machines/single-gpu.yaml --dry-run
    build/gem5/x86_64/VEGA_X86/gem5.opt --debug-flags=AMDGPUDevice --help
 
 相关页面

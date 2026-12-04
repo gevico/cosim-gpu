@@ -122,4 +122,3 @@ Related pages
 - :doc:`memory_model`
 - :ref:`QEMU as device model <sim-qemu-device-models>`
 - :ref:`MI300X PCI interface <sim-gem5-pci>`
-- :ref:`Legacy shell launcher <launcher-legacy>`

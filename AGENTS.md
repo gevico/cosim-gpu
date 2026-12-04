@@ -2,94 +2,89 @@
 
 ## Scope
 
-This repository hosts the QEMU + gem5 MI300X GPU co-simulation source tree.
-Reusable agent workflows are no longer stored as `.claude/commands`; they are
-vendored in-tree under `.agents/skills/` (previously the
-`gevico/cosim-gpu-skills` submodule) and are tracked directly by this repository.
+This repository hosts the QEMU + Device Model (gem5, rocjitsu, QEMU device)
+GPU co-simulation source tree and its Rust topology orchestrator (`cosim`).
 
 `AGENTS.md` contains the canonical rules. `CLAUDE.md` is a symbolic link to
 `AGENTS.md` so Claude-compatible tools read the same rules.
-
-## Skill Paths
-
-Load the matching skill before running these workflows:
-
-- Debugging co-simulation failures: `.agents/skills/cosim-gpu-debug/SKILL.md`
-- vHost serial interaction and GPU test runs: `.agents/skills/cosim-gpu-guest/SKILL.md`
-- vHost disk-image edits with `guestmount`: `.agents/skills/cosim-gpu-disk-image-edit/SKILL.md`
-
-Do not add new project-specific command implementations under `.claude/commands`.
-Add reusable workflows under `.agents/skills/` instead, then update this mapping.
 
 ## Build
 
 All build, launch, test and check tasks are recipes in the top-level `justfile`
 (`just --list`). Use the recipes instead of calling the scripts directly.
-The QEMU, gem5, Rust and topology recipes run on the Host OS, or in a
+The QEMU, simulator, Rust and topology recipes run on the Host OS, or in a
 temporary development container when `COSIM_ENV=container` (the default
 outside Linux); `just dev-image` builds its image.
 
 ```bash
 just build-all
+just build-all --machine resources/machines/single-gpu.yaml
 ```
 
 Individual steps when needed:
 
 ```bash
-just dev-image
-just build-qemu
-just build-gem5
-just build-disk
+just build-simulator qemu
+just build-simulator gem5
+just build-simulator rocjitsu
+just build-guest-image ubuntu/24.04/x86_64/rocm/7.0
+just build-workloads
 ```
 
-Use `just build-gem5 1` for gem5 linking if the Host is OOM-killed.
+Use `just build-simulator gem5 1` for gem5 linking if the Host is OOM-killed.
 
-The documentation site is built with `just docs` (Chinese primary, English
+The documentation site is built with `just docs-all` (Chinese primary, English
 mirror); `just docs-serve` previews it at http://127.0.0.1:8010/ and
 `just docs-check` runs the bilingual and site checks.
 
-## Launch
+## Launch & Regression
 
 ```bash
 just run-topology resources/machines/single-gpu.yaml
-just run-launch
-just run-launch --gem5-debug MI300XCosim
-just test-gpu --all
+just export json resources/machines/single-gpu.yaml --overlay tests/regressions/overlays/mi300x-ci.yaml
+just check-topology resources/machines/single-gpu.yaml --assets
+just test-regression build/mi300x-regression build/images/ubuntu/24.04/x86_64/rocm/7.0 ubuntu-mi300x
 ```
 
-After vHost boot, `cosim-gpu-initialize.service` copies the ROM and loads `amdgpu`.
-Manual recovery:
-
-```bash
-dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
-modprobe amdgpu ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2
-```
-
-## Architecture
-
-Host-side QEMU (Q35+KVM or TCG) creates the vHost. A separate gem5 or QEMU
-Device Model process represents each vGPU/vGPGPU target and communicates with
-Host-side QEMU through vfio-user; the gem5 server uses libvfio-user. The
-`third_party/qemu` submodule tracks the
-`gevico/cosim-gpu` branch of gevico/qemu (QEMU v11.1.2, no co-simulation
-patches);
-`just build-qemu` builds the QEMU executables and image tools used by vHosts,
-device models, image recipes and tests under `build/qemu/`.
-vHost RAM and VRAM are shared through `/dev/shm/cosim-guest-ram` and
-`/dev/shm/mi300x-vram`. BAR layout: 0+1=VRAM, 2+3=Doorbell, 4=MSI-X, 5=MMIO.
-
-Driver parameters for this cosim path:
+OS images (`resources/images/recipes/`) are device-free and blacklist `amdgpu`
+at boot. Each simulated device declares its runtime initialization script and
+assets in `resources/devices/<category>/<device>/device.toml` (`[guest]` and
+`[compute]`). For MI300X on gem5, `resources/devices/gpu/mi300x/initialize.sh`
+copies the ROM and loads `amdgpu` with:
 
 ```text
 ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2
 ```
+
+## Architecture
+
+- **vHost** (`resources/vhosts/`): Host-side QEMU (Q35+KVM or TCG) runs the
+  guest OS. `third_party/qemu` tracks the `gevico/cosim-gpu` branch of
+  `gevico/qemu`; `just build-qemu` builds QEMU executables and `qemu-img`
+  under `build/qemu/`.
+- **Simulators** (`resources/simulators/<name>/`): Declarative build and
+  runtime recipes (`recipe.toml`, `build.py`, optional `run.py`) for gem5,
+  rocjitsu, and QEMU.
+- **Devices** (`resources/devices/<category>/<device>/`): Hardware identity,
+  PCI/ROM metadata, `[compute]` ISA, `[guest]` runtime init assets
+  (`device.toml`), and per-simulator backend definitions (`<simulator>.yaml`).
+- **OS Images** (`resources/images/recipes/`): Device-free OS + ROCm/software
+  images built with Packer and Ansible under `build/images/<id>/`.
+- **Orchestrator** (`crates/cosim-{topology,runtime,cli}`): Pure-Rust topology
+  loader (`--overlay`), validator, planner, and process-group supervisor.
+  Communicates with simulated devices over vfio-user and shared memory pools
+  under `/dev/shm`. BAR layout for MI300X: 0+1=VRAM, 2+3=Doorbell, 4=MSI-X,
+  5=MMIO.
+- **Workloads & Regressions** (`tests/kernels/hip/`, `tests/recipes/`,
+  `tests/regressions/`): Decoupled workload suites and declarative regression
+  profiles with optional `--overlay` layers.
 
 ## Commit Rules
 
 - gem5: pre-commit hooks apply; use tags from `MAINTAINERS.yaml`.
 - Top-level cosim-gpu: every non-merge commit must pass `just check-patch`
   (QEMU `checkpatch.pl` rules, enforced by the `Checkpatch` CI job). See
-  `docs/contributing/index.rst`.
+  `docs/zh/contributing/index.rst`.
 - Every tracked file must belong to an area in `MAINTAINERS.yml`; update it
   in the same commit that adds files outside existing areas, and run
   `just check-maintainers`.
@@ -108,7 +103,7 @@ ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2
 - Page format: chapter index pages are navigation only (short intro + toctree);
   details live in child pages; headings stay at H2/H3; use RST labels,
   `:doc:`/`:ref:`, `code-block`, and `list-table` as described in
-  `docs/contributing/documentation.rst`.
+  `docs/zh/contributing/documentation.rst`.
 - Support status (Supported/Experimental/Planned, status columns, support
   matrix) is deferred: do not add status claims until the support-status
   refactor lands.
@@ -127,5 +122,3 @@ ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2
   before merge.
 - If a finding does not meet P0 or P1, omit it from the report. If the context
   is required to explain a P0/P1 finding, include only that context.
-- This applies to delegated reviews (`cosim-gpu-review`,
-  `cosim-gpu-codex-review`) and to any ad-hoc agent review output.

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import dataclass
-import re
 import uuid
 
 from pexpect.spawnbase import SpawnBase
@@ -15,12 +14,6 @@ class CommandResult:
     def require_success(self) -> None:
         if self.exit_code != 0:
             raise RuntimeError(f"vHost command exited with {self.exit_code}")
-
-    def require_workload(self, name: str) -> None:
-        self.require_success()
-        marker = rb"(?m)^\[PASS\] " + re.escape(name.encode()) + rb" \("
-        if re.search(marker, self.output) is None:
-            raise RuntimeError(f"missing numerical result for {name}")
 
 
 class GuestConsole:

@@ -6,7 +6,12 @@ imports:
   - devices/pci/qemu-edu.yaml
 machines:
   - id: m0
-    vhost: {use: vhost-x86-rocm}
+    vhost:
+      use: vhost-x86
+      image: ubuntu/24.04/x86_64/rocm/7.0
+      root_bus: virtio
+      cmdline: >-
+        console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu
     devices:
       - {use: mi300x, count: 2}
       - {use: qemu-edu, count: 2}

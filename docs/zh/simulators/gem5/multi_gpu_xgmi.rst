@@ -68,7 +68,7 @@ XGMI 模型
 
    # 单进程双 GPU，带 mesh 拓扑的 XGMI 链路（直接调用 gem5，不经过 YAML）
    build/gem5/x86_64/VEGA_X86/gem5.opt \
-     resources/device_simulators/gem5/run.py \
+     resources/simulators/gem5/run.py \
      --model-config resources/devices/gpu/mi300x/gem5.yaml \
      --num-gpus=2 --xgmi-topology=mesh \
      --socket-path=/tmp/gem5-mi300x --shmem-path=/mi300x-vram

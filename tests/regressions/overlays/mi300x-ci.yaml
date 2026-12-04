@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+machines:
+  - id: m0
+    vhost: {memory: 4G, cpus: 2}
+    devices:
+      - use: mi300x
+        memory_regions: [{name: vram, size: 4G, align: 2M}]

@@ -100,9 +100,6 @@ simulated vGPU/vGPGPU behavior and timing.
 ## Quick start
 
 ~~~bash
-just dev-submodules
-just dev-image        # Non-Linux Hosts, or set COSIM_ENV=container
-
 # Build the toolchain and x86_64 vHost image on the Host with KVM
 just build-all
 just run-topology resources/machines/single-gpu.yaml
@@ -135,7 +132,12 @@ imports:
   - devices/pci/qemu-edu.yaml
 machines:
   - id: m0
-    vhost: {use: vhost-x86-rocm, memory: 32G}
+    vhost:
+      use: vhost-x86
+      image: ubuntu/24.04/x86_64/rocm/7.0
+      root_bus: virtio
+      cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
+      memory: 32G
     devices:
       - {use: mi300x, count: 2}
       - {use: qemu-edu}
@@ -156,8 +158,8 @@ The QEMU Device Model example serves the real <code>edu</code> PCI model through
 Use Rust 1.95+, Cargo and just for the launcher. QEMU and gem5 builds, topology
 runs and Rust checks use <code>scripts/host/dev.sh</code>. On
 non-Linux Hosts or with <code>COSIM_ENV=container</code>, they use a temporary
-container from <code>scripts/host/Dockerfile.dev</code>. vHost image and HIP builds, plus
-<code>just run-launch</code> and <code>just test-gpu</code>, use their own Docker workflows.
+container from <code>scripts/host/Dockerfile.dev</code>. vHost image builds and HIP
+kernel builds use their own Packer/Docker workflows.
 
 ### Linux Host sessions
 
@@ -192,12 +194,11 @@ container from <code>scripts/host/Dockerfile.dev</code>. vHost image and HIP bui
 - **Machine configurations:** <code>resources/vhosts/</code>, <code>resources/devices/</code>,
   <code>resources/machines/</code> and <code>resources/clusters/</code>.
 - **Example programs:** <code>samples/</code> is reserved for programs run after a vHost boots.
-- **Project tools:** <code>scripts/</code>,
-  <code>justfile</code> and <code>.agents/</code>.
+- **Project tools:** <code>scripts/</code> and <code>justfile</code>.
 - **vHost image recipes:** <code>resources/images/recipes/</code> with
-  Packer/QEMU metadata, Ansible playbooks and OS-specific files.
-- **Shared vHost scripts:** <code>resources/scripts/</code> for scripts
-  used by multiple vHost recipes.
+  device-free Packer/QEMU metadata, Ansible playbooks and OS-specific files.
+- **Simulator and device recipes:** <code>resources/simulators/</code> and
+  <code>resources/devices/</code> (PCI identity, compute ISA, runtime guest init).
 - **Host and CI scripts:** <code>scripts/host/</code> for Host tools called by
   just, and <code>scripts/ci/</code> for workflow-only helpers and tests.
 

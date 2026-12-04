@@ -10,10 +10,9 @@
 镜像与驱动前提
 ---------------
 
-- 客户机镜像需要与内核版本匹配的 amdgpu DKMS 模块（ROCm 7.0），以及 ``amddrm_exec``\ 等同组模块；缺少模块会导致 TTM 初始化失败。
-- IP discovery 固件位于 ``/usr/lib/firmware/amdgpu/mi300_discovery``\ ，因此 ``discovery=2``\ 可以从磁盘文件读取 IP 信息。
-- VBIOS 文件位于 ``/root/roms/mi300.rom``\ ，需要在加载驱动前写入共享内存。
-- 自动加载由 ``/lib/systemd/system/cosim-gpu-initialize.service``\ 和 ``/usr/local/bin/cosim-gpu-initialize.sh``\ 完成，顺序是写 ROM、再 ``modprobe``\ 。
+- 客户机镜像需要与内核版本匹配的 amdgpu DKMS 模块，以及 ``amddrm_exec``\ 等同组模块；缺少模块会导致 TTM 初始化失败。
+- OS 镜像本身不包含设备固件或初始化服务；IP discovery 固件与 VBIOS ROM 由设备配方 ``resources/devices/gpu/<device>/device.toml`` 的 ``[guest]`` 声明，在运行时通过 9p 注入 ``$COSIM_DEVICE_DIR``。
+- 设备初始化由 ``resources/devices/gpu/<device>/initialize.sh`` 完成，顺序是安装固件/写 ROM、清理 blacklist、再 ``modprobe``\ 。
 
 内核命令行
 -----------
@@ -69,12 +68,11 @@ ROM 写入顺序
 自动加载与手动恢复
 -------------------
 
-正常启动时 ``cosim-gpu-initialize.service``\ 会自动完成 ROM 写入与驱动加载。需要手动恢复时：
+回归运行时由 ``scripts/ci/run_regression.py`` 自动挂载设备资产并执行 ``initialize.sh``。在交互式会话中手动初始化或恢复时：
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
-   modprobe amdgpu ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2
+   COSIM_DEVICE_DIR=/mnt/cosim-ci/devices/gpu0 bash /mnt/cosim-ci/devices/gpu0/initialize.sh
    dmesg | grep -i amdgpu | tail -20
 
 验证方式
@@ -88,8 +86,6 @@ ROM 写入顺序
    # IP discovery 与队列状态
    rocminfo | head -40
    rocm-smi
-   # 自动加载服务是否成功
-   systemctl status cosim-gpu-initialize.service
 
 能够看到 MI300X 设备、``gfx942``\ 代理和可用的 ROCm 队列，说明功能路径已经打通。首个 HIP 程序的验证步骤见 :ref:`gs-verify-guest`\ 。
 
@@ -110,18 +106,18 @@ ROM 写入顺序
      - 使用 ``0x67``\ 而不是 ``0x6f``\ 。
    * - ``Failed to init DRM client: -13``
      - 镜像中是否存在 ``amddrm_exec.ko.zst``
-     - 用 ``just build-disk``\ 重建镜像。
+     - 用 ``just build-guest-image <recipe-id>``\ 重建镜像。
    * - ``insmod``\ 内核版本不匹配
      - DKMS 模块与 ``uname -r``
      - 重建或更换匹配的镜像。
-   * - ``cosim-gpu-initialize.service``\ 失败
-     - ``journalctl -u cosim-gpu-initialize``
-     - 按日志修复后手动执行上面的命令。
+   * - ``initialize.sh``\ 失败
+     - 串口日志与 ``dmesg``
+     - 检查 ``$COSIM_DEVICE_DIR`` 中的固件与驱动参数后重试。
 
 源码与依据
 -----------
 
-- 自动加载脚本：``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/cosim_gpu_initialize.sh``\ 。
+- 自动加载脚本：``resources/devices/gpu/mi300x/initialize.sh``\ 。
 - 启动 vHost：``resources/vhosts/qemu.yaml``\ 。
 - 驱动侧 ROM 读取：``third_party/gem5/src/dev/amdgpu/amdgpu_device.cc``\ 中的 ``readROM()``\ 。
 - 参数唯一事实源：:ref:`ref-guest-parameters`\ 。

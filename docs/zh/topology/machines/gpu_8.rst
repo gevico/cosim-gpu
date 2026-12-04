@@ -9,7 +9,7 @@ gpu-8 机器
 概述
 ----
 
-``gpu-8`` 是单机多 GPU 板卡：一台 ``vhost-x86-rocm`` 主机带 8 个 gem5 MI300X 设备，每个设备 8 GiB VRAM，共享一个 96 GiB 内存池。它用来观察单机的设备进程扇出与内存池容量计算。
+``gpu-8`` 是单机多 GPU 板卡：一台使用 ``vhost-x86`` 模板与 ``ubuntu/24.04/x86_64/rocm/7.0`` 镜像的主机，带 8 个 gem5 MI300X 设备，每个设备 8 GiB VRAM，共享一个 96 GiB 内存池。它用来观察单机的设备进程扇出与内存池容量计算。
 
 拓扑
 ----
@@ -24,7 +24,10 @@ gpu-8 机器
    templates:
      node8:
        vhost:
-         use: vhost-x86-rocm
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
          memory: 32G
          cpus: 16
        devices:
@@ -52,7 +55,7 @@ gpu-8 机器
      - 1 台（``m0``\ ）
      - ``resources/machines/gpu-8.yaml``
    * - vHost 配置
-     - ``vhost-x86-rocm``\ ：``q35``\ 、``kvm``\ 、16 vCPU
+     - ``vhost-x86``\ ：``q35``\ 、``kvm``\ 、16 vCPU
      - ``resources/vhosts/qemu.yaml``
    * - 客户机 RAM
      - 32 GiB
@@ -81,7 +84,7 @@ gpu-8 机器
      - 说明
    * - 客户机 OS
      - Ubuntu 24.04.2 LTS，内核 6.8.0-124-generic
-     - ``vhost-x86-rocm`` 通过 ``vhost.image`` 选择镜像配方
+     - 由 ``vhost.image`` 选择镜像配方
    * - GPU 驱动
      - ``amdgpu``\ ，固定参数
      - ``ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2``
@@ -89,8 +92,8 @@ gpu-8 机器
      - 8 个独立 gem5 MI300X 进程
      - 每个进程一个 GPU（``--num-gpus=1``\ ）
    * - 客户机初始化
-     - ``cosim-gpu-initialize.service``
-     - 对每个模拟设备执行 ROM ``dd`` 与 ``modprobe``
+     - ``resources/devices/gpu/mi300x/initialize.sh``
+     - 运行期由设备 ``[guest]`` 注入，对每个模拟设备执行 ROM ``dd`` 与 ``modprobe``
 
 运行该机器
 ----------
@@ -98,7 +101,7 @@ gpu-8 机器
 .. code-block:: bash
 
    # 校验并预览 96 GiB 内存池的布局
-   just run-cli validate resources/machines/gpu-8.yaml  --assets
+   just check-topology resources/machines/gpu-8.yaml  --assets
    just run-topology resources/machines/gpu-8.yaml --dry-run
    # 启动会话
    just run-topology resources/machines/gpu-8.yaml

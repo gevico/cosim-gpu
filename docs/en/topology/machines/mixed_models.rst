@@ -24,12 +24,16 @@ Topology
      - devices/pci/qemu-edu.yaml
    machines:
      - id: m0
-       vhost: {use: vhost-x86-rocm}
+       vhost:
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices:
          - {use: mi300x, count: 2}
          - {use: qemu-edu, count: 2}
 
-- Machine count: one (``m0``); the host uses ``vhost-x86-rocm``.
+- Machine count: one (``m0``); the host uses ``vhost-x86`` with the ``ubuntu/24.04/x86_64/rocm/7.0`` image.
 - Device identifiers: ``mi300x-0``, ``mi300x-1``, ``qemu-edu-0``, ``qemu-edu-1``.
 - ``qemu-edu`` declares no private memory region; the pool accumulates only 2 × 16 GiB of VRAM.
 
@@ -46,7 +50,7 @@ Hardware resources
      - 1 (``m0``)
      - ``resources/machines/mixed-models.yaml``
    * - vHost profile
-     - ``vhost-x86-rocm``: ``q35``, ``kvm``, 8 GiB RAM, 4 vCPU
+     - ``vhost-x86``: ``q35``, ``kvm``, 8 GiB RAM, 4 vCPU
      - ``resources/vhosts/qemu.yaml``
    * - gem5 devices
      - 2 × ``mi300x``, 16 GiB VRAM and 40 CU each
@@ -75,7 +79,7 @@ Software stack
      - Description
    * - Guest OS
      - Ubuntu 24.04.2 LTS, kernel 6.8.0-124-generic
-     - ``vhost-x86-rocm`` selects the image recipe through ``vhost.image``
+     - Selects the image recipe through ``vhost.image``
    * - GPU driver
      - ``amdgpu`` with fixed parameters
      - Applies to the gem5 MI300X devices only
@@ -86,8 +90,8 @@ Software stack
      - gem5 performance model + QEMU functional model
      - QEMU devices start with ``-machine x-remote`` and ``x-vfio-user-server``
    * - Guest initialization
-     - ``cosim-gpu-initialize.service``
-     - Handles AMD PCI devices only
+     - ``resources/devices/gpu/mi300x/initialize.sh``
+     - Staged at runtime from device ``[guest]``; handles AMD PCI devices only
 
 Running this machine
 --------------------
@@ -95,7 +99,7 @@ Running this machine
 .. code-block:: bash
 
    # Validate and preview
-   just run-cli validate resources/machines/mixed-models.yaml  --assets
+   just check-topology resources/machines/mixed-models.yaml  --assets
    just run-topology resources/machines/mixed-models.yaml --dry-run
    # Start a session
    just run-topology resources/machines/mixed-models.yaml

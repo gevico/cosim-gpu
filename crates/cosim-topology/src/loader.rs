@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
-use crate::adapter::QemuDevice;
 use crate::model::Topology;
 use crate::raw::{self, Document};
 use crate::resolve::{self, Kinds, MachineSpec};
@@ -22,11 +21,17 @@ const MAX_DEPTH: usize = 64;
 /// Relative resource paths resolve against the configured workspace root.
 /// Only the top-level document contributes runnable machines.
 pub fn load(path: &Path, resources: &Path) -> Result<Topology> {
-    let workspace = workspace_root()?;
-    load_with_workspace(path, resources, &workspace)
+    load_overlays(path, &[], resources)
 }
 
-fn workspace_root() -> Result<PathBuf> {
+/// Loads a topology document with ordered machine overlay layers.
+pub fn load_overlays(path: &Path, overlays: &[PathBuf], resources: &Path) -> Result<Topology> {
+    let workspace = workspace_root()?;
+    load_with_overlays(path, overlays, resources, &workspace)
+}
+
+/// Resolves the workspace root from `COSIM_WORKSPACE` or the current directory.
+pub fn workspace_root() -> Result<PathBuf> {
     match std::env::var_os("COSIM_WORKSPACE") {
         Some(workspace) if !workspace.is_empty() => {
             fs::canonicalize(PathBuf::from(workspace)).context("resolve COSIM_WORKSPACE")
@@ -39,6 +44,16 @@ fn workspace_root() -> Result<PathBuf> {
 /// Loads a topology with an explicit workspace root for path-valued fields.
 /// Relative resource paths resolve from this directory.
 pub fn load_with_workspace(path: &Path, resources: &Path, workspace: &Path) -> Result<Topology> {
+    load_with_overlays(path, &[], resources, workspace)
+}
+
+/// Loads a topology with explicit overlay layers and workspace root.
+pub fn load_with_overlays(
+    path: &Path,
+    overlays: &[PathBuf],
+    resources: &Path,
+    workspace: &Path,
+) -> Result<Topology> {
     let workspace = fs::canonicalize(workspace)
         .with_context(|| format!("resolve workspace {}", workspace.display()))?;
     let source = fs::canonicalize(path).with_context(|| format!("open {}", path.display()))?;
@@ -52,8 +67,36 @@ pub fn load_with_workspace(path: &Path, resources: &Path, workspace: &Path) -> R
     };
     let mut decode = || -> Result<Topology> {
         let document = loader.read(&source)?;
-        let specs = document
+        let mut overlay_machines = Vec::new();
+        for layer in overlays {
+            let canonical =
+                fs::canonicalize(layer).with_context(|| format!("open {}", layer.display()))?;
+            let layer_doc = loader.read(&canonical)?;
+            overlay_machines.extend(layer_doc.machines);
+        }
+        let mut expanded = document
             .machines
+            .into_iter()
+            .enumerate()
+            .map(|(index, machine)| {
+                loader
+                    .expand(machine, &mut Vec::new())
+                    .with_context(|| format!("machines[{index}]"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for overlay in overlay_machines {
+            let overlay = loader.expand(overlay, &mut Vec::new())?;
+            let id = overlay
+                .get("id")
+                .and_then(Value::as_str)
+                .context("overlay machine requires id")?;
+            let target = expanded
+                .iter_mut()
+                .find(|machine| machine.get("id").and_then(Value::as_str) == Some(id))
+                .with_context(|| format!("overlay references unknown machine {id}"))?;
+            merge_machine(target, overlay)?;
+        }
+        let specs = expanded
             .into_iter()
             .enumerate()
             .map(|(index, machine)| {
@@ -63,7 +106,9 @@ pub fn load_with_workspace(path: &Path, resources: &Path, workspace: &Path) -> R
             })
             .collect::<Result<Vec<_>>>()?;
         let kinds = Kinds::new(std::mem::take(&mut loader.kinds))?;
-        resolve::topology(source.clone(), specs, &kinds)
+        let mut topology = resolve::topology(source.clone(), specs, &kinds)?;
+        topology.inputs = loader.loaded.iter().cloned().collect();
+        Ok(topology)
     };
     decode().with_context(|| source.display().to_string())
 }
@@ -156,10 +201,6 @@ impl Loader {
             self.templates.insert(name, definition);
         }
         for (name, kind) in std::mem::take(&mut document.kinds) {
-            ensure!(
-                name != QemuDevice::KIND,
-                "cannot replace built-in kind {name}"
-            );
             ensure!(
                 !self.kinds.contains_key(&name),
                 "duplicate kind {name} in {}",
@@ -288,6 +329,61 @@ impl Loader {
     }
 }
 
+/// Merges an override machine layer onto an expanded base machine.
+///
+/// Device entries matching an existing device by `id` or unique `use` merge
+/// in place; otherwise the overlay replaces the device list.
+fn merge_machine(base: &mut Value, mut overlay: Value) -> Result<()> {
+    let overlay_obj = overlay
+        .as_object_mut()
+        .context("override machine must be a mapping")?;
+    if let Some(Value::Array(overlay_devices)) = overlay_obj.remove("devices") {
+        let base_obj = base
+            .as_object_mut()
+            .context("base machine must be a mapping")?;
+        if let Some(Value::Array(base_devices)) = base_obj.get_mut("devices") {
+            let mut matched_all = !overlay_devices.is_empty();
+            let mut targets = Vec::with_capacity(overlay_devices.len());
+            for entry in &overlay_devices {
+                let key = entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(|v| ("id", v))
+                    .or_else(|| entry.get("use").and_then(Value::as_str).map(|v| ("use", v)));
+                let found = key.and_then(|(field, value)| {
+                    let indices: Vec<usize> = base_devices
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| item.get(field).and_then(Value::as_str) == Some(value))
+                        .map(|(index, _)| index)
+                        .collect();
+                    match indices.as_slice() {
+                        [index] => Some(*index),
+                        _ => None,
+                    }
+                });
+                if let Some(index) = found {
+                    targets.push(index);
+                } else {
+                    matched_all = false;
+                    break;
+                }
+            }
+            if matched_all {
+                for (index, entry) in targets.into_iter().zip(overlay_devices) {
+                    merge(&mut base_devices[index], entry);
+                }
+            } else {
+                *base_devices = overlay_devices;
+            }
+        } else {
+            base_obj.insert("devices".to_owned(), Value::Array(overlay_devices));
+        }
+    }
+    merge(base, overlay);
+    Ok(())
+}
+
 /// Merges mappings recursively; other overlay values replace the base.
 pub(crate) fn merge(base: &mut Value, overlay: Value) {
     match (base, overlay) {
@@ -323,8 +419,25 @@ fn resolve_paths(value: &mut Value, workspace: &Path) -> Result<()> {
     {
         absolute(binary, workspace)?;
     }
-    for pointer in ["/entry", "/config", "/pci/rom", "/kernel", "/initrd"] {
-        if let Some(path) = value.pointer_mut(pointer) {
+    if let Some(sources) = value
+        .pointer_mut("/checks/sources")
+        .and_then(Value::as_array_mut)
+    {
+        for source in sources {
+            absolute(source, workspace)?;
+        }
+    }
+    for pointer in [
+        "/entry",
+        "/config",
+        "/model_file",
+        "/pci/rom",
+        "/kernel",
+        "/initrd",
+    ] {
+        if let Some(path) = value.pointer_mut(pointer)
+            && !path.is_null()
+        {
             absolute(path, workspace)?;
         }
     }

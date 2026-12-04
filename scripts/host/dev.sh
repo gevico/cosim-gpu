@@ -3,7 +3,7 @@
 #
 # Run a command on the Host or in a temporary development container.
 #
-# Usage: scripts/host/dev.sh [--tty] [--mount DIR]... COMMAND [ARG...]
+# Usage: scripts/host/dev.sh [--tty] [--shm-size SIZE] [--mount DIR]... COMMAND [ARG...]
 #
 # COSIM_ENV selects "host" or "container". Linux defaults to host and other
 # systems default to container. The container mounts the source tree, and
@@ -16,12 +16,18 @@ usage() {
 }
 
 tty=0
+shm_size=""
 mounts=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --tty)
             tty=1
             shift
+            ;;
+        --shm-size)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            shm_size="$2"
+            shift 2
             ;;
         --mount)
             [ "$#" -ge 2 ] || { usage >&2; exit 2; }
@@ -74,15 +80,45 @@ temp_dir="$root/build/tmp/container"
 lock_dir="${COSIM_DISK_LOCK_DIR:-$HOME/.cache/cosim-gpu/disk-locks}"
 mkdir -p "$cache/home" "$cache/cargo" "$target_dir" "$temp_dir" "$lock_dir"
 lock_dir="$(cd "$lock_dir" && pwd)"
+uid="$(id -u)"
+gid="$(id -g)"
+user_name="cosim"
+if [ "$uid" = 0 ]; then
+    user_name="root"
+fi
+passwd_tmp="$(mktemp "$cache/passwd.XXXXXX")"
+{
+    echo "root:x:0:0:root:/root:/bin/bash"
+    if [ "$uid" != 0 ]; then
+        echo "cosim:x:${uid}:${gid}:cosim:${cache}/home:/bin/bash"
+    fi
+} > "$passwd_tmp"
+chmod 0644 "$passwd_tmp"
+mv -f "$passwd_tmp" "$cache/passwd"
+group_tmp="$(mktemp "$cache/group.XXXXXX")"
+{
+    echo "root:x:0:"
+    if [ "$gid" != 0 ]; then
+        echo "cosim:x:${gid}:"
+    fi
+} > "$group_tmp"
+chmod 0644 "$group_tmp"
+mv -f "$group_tmp" "$cache/group"
 name="cosim-dev-$(od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]')"
 
-# tmpfs size is a limit, so /dev/shm may grow to the daemon's memory.
+# tmpfs size is a limit, so /dev/shm may grow to the daemon's memory unless set.
+if [ -z "$shm_size" ]; then
+    shm_size="$(docker info --format '{{.MemTotal}}')"
+fi
 args=(
     run --rm --init --name "$name"
-    --user "$(id -u):$(id -g)"
-    --shm-size "$(docker info --format '{{.MemTotal}}')"
+    --user "${uid}:${gid}"
+    --shm-size "$shm_size"
     --volume "$root:$root" --workdir "$PWD"
     --volume "$lock_dir:$lock_dir"
+    --volume "$cache/passwd:/etc/passwd:ro"
+    --volume "$cache/group:/etc/group:ro"
+    --env USER="$user_name"
     --env HOME="$cache/home"
     --env CARGO_HOME="$cache/cargo"
     --env CARGO_TARGET_DIR="$target_dir"
@@ -99,7 +135,7 @@ done
 while IFS= read -r variable; do
     case "$variable" in
         COSIM_ENV | COSIM_DEV_* | COSIM_DISK_LOCK_DIR) ;;
-        COSIM_* | GEM5_* | JOBS | RUST_*) args+=(--env "$variable") ;;
+        COSIM_* | GEM5_* | QEMU_* | JOBS | RUST_*) args+=(--env "$variable") ;;
     esac
 done < <(compgen -e)
 if [ -c /dev/kvm ]; then

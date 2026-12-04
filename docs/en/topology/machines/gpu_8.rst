@@ -9,7 +9,7 @@ gpu-8 machine
 Overview
 --------
 
-``gpu-8`` is a single-machine, multi-GPU board: one ``vhost-x86-rocm`` host with eight gem5 MI300X devices of 8 GiB VRAM each, sharing a 96 GiB memory pool. It shows the process fan-out and pool capacity arithmetic of one machine.
+``gpu-8`` is a single-machine, multi-GPU board: one ``vhost-x86`` host using the ``ubuntu/24.04/x86_64/rocm/7.0`` image with eight gem5 MI300X devices of 8 GiB VRAM each, sharing a 96 GiB memory pool. It shows the process fan-out and pool capacity arithmetic of one machine.
 
 Topology
 --------
@@ -24,7 +24,10 @@ Topology
    templates:
      node8:
        vhost:
-         use: vhost-x86-rocm
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
          memory: 32G
          cpus: 16
        devices:
@@ -52,7 +55,7 @@ Hardware resources
      - 1 (``m0``)
      - ``resources/machines/gpu-8.yaml``
    * - vHost profile
-     - ``vhost-x86-rocm``: ``q35``, ``kvm``, 16 vCPU
+     - ``vhost-x86``: ``q35``, ``kvm``, 16 vCPU
      - ``resources/vhosts/qemu.yaml``
    * - Guest RAM
      - 32 GiB
@@ -81,7 +84,7 @@ Software stack
      - Description
    * - Guest OS
      - Ubuntu 24.04.2 LTS, kernel 6.8.0-124-generic
-     - ``vhost-x86-rocm`` selects the image recipe through ``vhost.image``
+     - Selects the image recipe through ``vhost.image``
    * - GPU driver
      - ``amdgpu`` with fixed parameters
      - ``ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2``
@@ -89,8 +92,8 @@ Software stack
      - 8 independent gem5 MI300X processes
      - One GPU per process (``--num-gpus=1``)
    * - Guest initialization
-     - ``cosim-gpu-initialize.service``
-     - Writes the ROM with ``dd`` and runs ``modprobe`` for each simulated device
+     - ``resources/devices/gpu/mi300x/initialize.sh``
+     - Staged at runtime from device ``[guest]`` to write the ROM and run ``modprobe`` for each simulated device
 
 Running this machine
 --------------------
@@ -98,7 +101,7 @@ Running this machine
 .. code-block:: bash
 
    # Validate and preview the layout of the 96 GiB pool
-   just run-cli validate resources/machines/gpu-8.yaml  --assets
+   just check-topology resources/machines/gpu-8.yaml  --assets
    just run-topology resources/machines/gpu-8.yaml --dry-run
    # Start a session
    just run-topology resources/machines/gpu-8.yaml

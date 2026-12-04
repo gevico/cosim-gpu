@@ -96,9 +96,6 @@ flowchart LR
 ## 快速入门
 
 ~~~bash
-just dev-submodules
-just dev-image        # 非 Linux Host，或设置 COSIM_ENV=container
-
 # 在带 KVM 的 x86_64 Host 上构建工具链和 vHost 镜像
 just build-all
 just run-topology resources/machines/single-gpu.yaml
@@ -129,7 +126,12 @@ imports:
   - devices/pci/qemu-edu.yaml
 machines:
   - id: m0
-    vhost: {use: vhost-x86-rocm, memory: 32G}
+    vhost:
+      use: vhost-x86
+      image: ubuntu/24.04/x86_64/rocm/7.0
+      root_bus: virtio
+      cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
+      memory: 32G
     devices:
       - {use: mi300x, count: 2}
       - {use: qemu-edu}
@@ -150,8 +152,8 @@ QEMU Device Model 示例使用 <code>just build-qemu</code> 构建的 QEMU，通
 启动器需要 Rust 1.95+、Cargo 和 just。QEMU、gem5 构建，拓扑运行和 Rust 检查
 通过 <code>scripts/host/dev.sh</code> 执行。非 Linux Host 或设置
 <code>COSIM_ENV=container</code> 时，命令使用基于
-<code>scripts/host/Dockerfile.dev</code> 的临时容器。vHost 镜像、HIP 应用以及
-<code>just run-launch</code> 和 <code>just test-gpu</code> 使用各自的 Docker 流程。
+<code>scripts/host/Dockerfile.dev</code> 的临时容器。vHost 镜像构建与 HIP
+内核编译使用各自的 Packer/Docker 流程。
 
 ### Linux Host 运行会话
 
@@ -182,11 +184,11 @@ QEMU Device Model 示例使用 <code>just build-qemu</code> 构建的 QEMU，通
 - **机器配置：** <code>resources/vhosts/</code>、<code>resources/devices/</code>、
   <code>resources/machines/</code> 和 <code>resources/clusters/</code>。
 - **示例程序：** <code>samples/</code> 留给 vHost 启动后运行的程序。
-- **项目工具：** <code>scripts/</code>、
-  <code>justfile</code> 和 <code>.agents/</code>。
+- **项目工具：** <code>scripts/</code> 和 <code>justfile</code>。
 - **vHost 镜像配方：** <code>resources/images/recipes/</code> 中按操作系统组织的
-  Packer/QEMU 配置、Ansible playbook 和镜像文件。
-- **vHost 通用脚本：** 多个 vHost 镜像配方共用的脚本放在 <code>resources/scripts/</code>。
+  无设备依赖 Packer/QEMU 配置、Ansible playbook 和镜像文件。
+- **模拟器与设备配方：** <code>resources/simulators/</code> 和
+  <code>resources/devices/</code>（PCI 身份、计算 ISA、运行时客户机初始化）。
 - **Host 与 CI 脚本：** Host 上由 just 调用的工具放在 <code>scripts/host/</code>；
   workflow 专用辅助程序和测试放在 <code>scripts/ci/</code>。
 

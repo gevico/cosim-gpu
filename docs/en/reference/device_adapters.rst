@@ -80,10 +80,6 @@ The ``gpu/mi300x/gem5`` recipe declares the ``gem5-mi300x`` kind and starts one 
      - no
      - the default listener line
      - replaces the log marker used by the readiness probe
-   * - ``guest_hints.modprobe``
-     - no
-     - —
-     - recorded in the plan; the launcher does not execute it
 
 Only declared recipe parameters are accepted. The MI300X recipe has no
 ``args.extra`` escape hatch; instance count, model selection and shared-memory
@@ -255,11 +251,11 @@ Sources and maintenance
 
 Contract definitions and adapter implementations:
 
-- ``crates/cosim-topology/src/adapter/mod.rs``: ``Adapter``, ``Launch``, ``Probe`` and template contexts.
+- ``crates/cosim-topology/src/adapter/mod.rs``: ``TemplateDevice``, ``Launch``, ``Probe`` and template contexts.
 
 - ``resources/devices/gpu/mi300x/gem5.yaml``: MI300X parameters, constraints, argv and readiness marker; ``crates/cosim-topology/src/recipe.rs`` loads recipes generically.
 
-- ``crates/cosim-topology/src/adapter/qemu_device.rs``: ``qemu-device`` parameters and argv.
+- ``resources/devices/pci/qemu-edu.yaml``: declarative ``qemu-device`` template with QMP readiness.
 
 - ``crates/cosim-topology/src/adapter/template.rs``: template devices and command rendering.
 

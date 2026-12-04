@@ -5,3 +5,14 @@ schema = 1
 vendor_id = 0x1002
 device_id = 0x74a0
 rom = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi300.rom"
+
+[compute]
+isa = "gfx942"
+hipflags = "--offload-arch=gfx942 -O2"
+
+[guest]
+initialize = "initialize.sh"
+
+[guest.files]
+rom = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi300.rom"
+ip_discovery = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi300_discovery"

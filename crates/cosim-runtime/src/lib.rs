@@ -21,7 +21,7 @@ mod process;
 mod resource;
 mod session;
 
-pub use assets::check_assets;
+pub use assets::{check_assets, check_assets_allowing_unready_images};
 pub use env::{ExecEnv, page_size};
 pub use images::{ImageState, inspect_recipe, prepare_image_recipes};
 pub use layout::SessionLayout;

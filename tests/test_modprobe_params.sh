@@ -67,7 +67,7 @@ check_file() {
 }
 
 COSIM_SCRIPTS=(
-    "$REPO_ROOT/resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/cosim_gpu_initialize.sh"
+    "$REPO_ROOT/resources/devices/gpu/mi300x/initialize.sh"
 )
 
 for script in "${COSIM_SCRIPTS[@]}"; do

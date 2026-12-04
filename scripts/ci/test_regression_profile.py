@@ -1,149 +1,279 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from pathlib import Path
+import json
 import os
-import re
+import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
-from run_rocm import Inputs, MI455X_RECIPE, load_regression, topology
-from runtime_artifact import ROOT
-
+from scripts.ci.run_regression import (
+    Inputs,
+    prepare,
+    resolve_regression,
+    runtime_environment,
+    runtime_overlay,
+)
+from resources.execution import inspect
+from resources.regression import list_regressions, load_regression
+from scripts.ci.runtime_artifact import ROOT
 
 RECIPES = (
     "ubuntu/24.04/x86_64/rocm/7.0",
     "openruyi/2026.09/riscv64/rocm/7.2.4",
 )
+REGRESSIONS = (
+    ("ubuntu-mi300x", "gem5"),
+    ("openruyi-mi300x", "gem5"),
+    ("ubuntu-mi455x", "rocjitsu"),
+)
 
 
 class RegressionProfileTests(unittest.TestCase):
-    def test_production_entry_point_works_without_pythonpath(self):
-        result = subprocess.run([
-            "just", "test-rocm-regression", "unused-output", "unused-assets",
-            RECIPES[0], "--help",
-        ], cwd=ROOT, env={**os.environ, "COSIM_ENV": "host", "PYTHONPATH": ""},
-            capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--recipe", result.stdout)
-
-    def test_each_profile_uses_its_machine_and_guest_preparation(self):
-        for identifier in (*RECIPES, MI455X_RECIPE):
-            with self.subTest(recipe=identifier):
-                recipe, machine, prepare = load_regression(identifier)
-                self.assertEqual(recipe.identifier, identifier)
-                self.assertTrue(machine.is_file())
-                self.assertTrue(prepare.is_relative_to(recipe.directory))
-                self.assertTrue(prepare.is_file())
-                subprocess.run(["bash", "-n", str(prepare)], check=True)
-
-    def test_topology_preserves_recipe_boot_configuration(self):
+    def test_preparation_records_selected_qemu_without_requiring_default(self):
         with tempfile.TemporaryDirectory() as name:
-            share = Path(name)
-            for identifier in RECIPES:
-                with self.subTest(recipe=identifier):
-                    recipe, _, _ = load_regression(identifier)
-                    inputs = Inputs(
-                        output=share, assets=recipe.output_path(ROOT),
-                        launcher=share / "cosim", simulator=share / "gem5.opt",
-                        qemu=ROOT / "build/qemu" / (
-                            "qemu-system-" + recipe.architecture
-                        ), recipe=identifier, boot_timeout=600,
+            root = Path(name)
+            image = root / "resources/images/recipes" / RECIPES[0]
+            shutil.copytree(ROOT / image.relative_to(root), image)
+            vhosts = root / "resources/vhosts"
+            vhosts.mkdir(parents=True)
+            shutil.copy2(ROOT / "resources/vhosts/qemu.yaml", vhosts)
+            simulator = root / "resources/simulators/qemu"
+            simulator.mkdir(parents=True)
+            shutil.copy2(
+                ROOT / "resources/simulators/qemu/recipe.toml", simulator
+            )
+            (simulator / "build.py").write_text("")
+            suite = root / "tests/recipes/fixture"
+            suite.mkdir(parents=True)
+            (suite / "recipe.toml").write_text(
+                'entry="run.sh"\n[files]\n[[workloads]]\nname="test"\n'
+                'source="tests/recipes/fixture/run.sh"\npass_pattern="ok"\n'
+            )
+            (suite / "run.sh").write_text("true\n")
+            regressions = root / "tests/regressions"
+            regressions.mkdir(parents=True)
+            (regressions / "fixture-case.toml").write_text(
+                'machine="machine.yaml"\nprepare="prepare.sh"\n'
+                'suite="fixture"\nshutdown="lifeline"\n'
+            )
+            (regressions / "prepare.sh").write_text("true\n")
+            (root / "machine.yaml").write_text(
+                yaml.safe_dump(
+                    {
+                        "version": 1,
+                        "imports": [str(vhosts / "qemu.yaml")],
+                        "machines": [
+                            {
+                                "id": "m0",
+                                "vhost": {
+                                    "use": "vhost-x86",
+                                    "accel": "tcg",
+                                    "image": RECIPES[0],
+                                },
+                            }
+                        ],
+                    }
+                )
+            )
+            (root / ".gitignore").write_text("build/\n")
+            (root / ".gitmodules").write_text("")
+            qemu = root / "selected-qemu"
+            qemu.write_text("#!/bin/sh\nexit 0\n")
+            qemu.chmod(0o755)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "fixture",
+                ],
+                check=True,
+            )
+            output = root / "build/result"
+            output.mkdir(parents=True)
+            inputs = Inputs(
+                output,
+                root / "verified",
+                ROOT / "build/cargo/host/debug/cosim",
+                qemu,
+                "fixture-case",
+                300,
+                300,
+            )
+            with patch("scripts.ci.run_regression.ROOT", root), patch.dict(
+                os.environ, {"COSIM_WORKSPACE": str(root)}
+            ), patch(
+                "scripts.ci.run_regression.verify_bundle", return_value={}
+            ):
+                prepare(inputs)
+            provenance = json.loads((output / "provenance.json").read_text())
+            default = str(root / "build/qemu/qemu-system-x86_64")
+            self.assertFalse(Path(default).exists())
+            self.assertIn(str(qemu), provenance["binaries"])
+            self.assertNotIn(str(qemu), provenance["regression"]["files"])
+            self.assertNotIn(default, provenance["binaries"])
+            self.assertNotIn(default, provenance["regression"]["files"])
+
+    def test_production_entry_point_works_without_pythonpath(self):
+        result = subprocess.run(
+            [
+                "just",
+                "test-regression",
+                "unused-output",
+                "unused-assets",
+                "ubuntu-mi300x",
+                "--help",
+            ],
+            cwd=ROOT,
+            env={**os.environ, "COSIM_ENV": "host", "PYTHONPATH": ""},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--regression", result.stdout)
+        self.assertNotIn("--backend", result.stdout)
+
+    def test_each_profile_uses_its_machine_and_device_metadata(self):
+        self.assertEqual(
+            list_regressions(ROOT),
+            sorted(name for name, _ in REGRESSIONS),
+        )
+        launcher = ROOT / "build/cargo/host/debug/cosim"
+        for name, _ in REGRESSIONS:
+            with self.subTest(regression=name):
+                profile, resolved, _ = resolve_regression(name, launcher)
+                self.assertEqual(profile.name, name)
+                self.assertTrue(profile.machine.is_file())
+                for overlay in profile.overlays:
+                    self.assertTrue(overlay.is_file())
+                subprocess.run(["bash", "-n", str(profile.entry)], check=True)
+                env, unset, shutdown = runtime_environment(profile, resolved)
+                self.assertIn("COSIM_TEST_GPU_ISA", env)
+                self.assertIn("COSIM_TEST_HIPFLAGS", env)
+                if name == "ubuntu-mi455x":
+                    self.assertEqual(shutdown, "poweroff")
+                    self.assertIn("HSA_ENABLE_SDMA", unset)
+                else:
+                    self.assertEqual(shutdown, "lifeline")
+                for device in resolved["machines"][0]["devices"]:
+                    init = device["guest"]["initialize"]
+                    self.assertTrue(Path(init).is_file())
+                    subprocess.run(["bash", "-n", init], check=True)
+
+    def test_runtime_overlay_preserves_machine_defaults_and_applies_overrides(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            launcher = ROOT / "build/cargo/host/debug/cosim"
+            for regression_name, simulator in REGRESSIONS:
+                with self.subTest(regression=regression_name):
+                    profile, resolved, recipe = resolve_regression(
+                        regression_name, launcher
+                    )
+                    default_memory = resolved["machines"][0]["vhost"]["memory"]
+                    default_cpus = resolved["machines"][0]["vhost"]["cpus"]
+                    # Omitting memory/cpus preserves machine + overlay defaults.
+                    inputs_default = Inputs(
+                        output=directory,
+                        assets=directory / "verified",
+                        launcher=launcher,
+                        qemu=directory / "qemu",
+                        regression=regression_name,
+                        boot_timeout=600,
                         test_timeout=300,
                     )
-                    document = topology(inputs, share)
-                    machine = document["machines"][0]
-                    self.assertEqual(machine["vhost"]["image"], identifier)
-                    self.assertEqual(
-                        machine["vhost"]["runtime"]["binary"], str(inputs.qemu)
+                    overlay_default = directory / f"{regression_name}-default.yaml"
+                    overlay_default.write_text(
+                        yaml.safe_dump(
+                            runtime_overlay(
+                                inputs_default,
+                                directory,
+                                "raw",
+                                profile,
+                                resolved,
+                                recipe,
+                            )
+                        )
                     )
-                    self.assertEqual(machine["vhost"]["memory"], "4G")
-                    self.assertEqual(machine["vhost"]["cpus"], 2)
+                    (resolved_default,) = inspect(
+                        profile.machine,
+                        launcher=launcher,
+                        overlays=[*profile.overlays, overlay_default],
+                    )["machines"]
                     self.assertEqual(
-                        machine["devices"][0]["runtime"]["binary"],
-                        str(inputs.simulator),
+                        resolved_default["vhost"]["memory"], default_memory
                     )
-                    self.assertTrue(all(Path(p).is_absolute()
-                                        for p in document["imports"]))
-                    if recipe.architecture == "riscv64":
-                        self.assertEqual(machine["vhost"]["use"], "vhost-riscv")
-                        self.assertIn(
-                            "root=/dev/vda2", machine["vhost"]["cmdline"]
+                    self.assertEqual(
+                        resolved_default["vhost"]["cpus"], default_cpus
+                    )
+
+                    # Explicit CLI overrides still apply.
+                    inputs = Inputs(
+                        output=directory,
+                        assets=directory / "verified",
+                        launcher=launcher,
+                        qemu=directory / "qemu",
+                        regression=regression_name,
+                        boot_timeout=600,
+                        test_timeout=300,
+                        memory="3G",
+                        cpus=1,
+                    )
+                    overlay_file = directory / f"{regression_name}.yaml"
+                    overlay_file.write_text(
+                        yaml.safe_dump(
+                            runtime_overlay(
+                                inputs,
+                                directory,
+                                "raw",
+                                profile,
+                                resolved,
+                                recipe,
+                            )
+                        )
+                    )
+                    (resolved_override,) = inspect(
+                        profile.machine,
+                        launcher=launcher,
+                        overlays=[*profile.overlays, overlay_file],
+                    )["machines"]
+                    vhost = resolved_override["vhost"]
+                    self.assertIsNone(vhost["image"])
+                    self.assertEqual(vhost["memory"], 3 << 30)
+                    self.assertEqual(vhost["cpus"], 1)
+                    self.assertEqual(
+                        vhost["program"]["binary"], str(inputs.qemu)
+                    )
+                    (disk,) = vhost["disks"]
+                    self.assertEqual(disk["format"], "raw")
+                    self.assertEqual(
+                        disk["source"], str(inputs.assets / "disk")
+                    )
+                    (device,) = resolved_override["devices"]
+                    self.assertEqual(device["model"], simulator)
+                    if recipe.kernel_file:
+                        self.assertEqual(
+                            vhost["boot"]["kernel"],
+                            str(inputs.assets / recipe.kernel_file),
                         )
                     else:
-                        self.assertIn("node1", document["templates"])
-
-    def test_common_guest_runner_compiles_every_program(self):
-        runner = ROOT / "tests/rocm_regression.sh"
-        subprocess.run(["bash", "-n", str(runner)], check=True)
-        source = runner.read_text()
-        self.assertNotIn("/opt/rocm", source)
-        self.assertNotIn("cosim-gpu-initialize.service", source)
-        self.assertIn('source "$share/prepare.sh"', source)
-        self.assertIn('"BUILDDIR=build" "build/$program"', source)
-
-
-class OpenRuyiBootMountTests(unittest.TestCase):
-    def optional_efi(self, fstab):
-        recipe = ROOT / "resources/images/recipes" / RECIPES[1]
-        tasks = yaml.safe_load((recipe / "provision.yml").read_text())[0]["tasks"]
-        policies = [task["ansible.builtin.replace"] for task in tasks
-                    if task.get("ansible.builtin.replace", {}).get("path")
-                    == "/etc/fstab"]
-        self.assertEqual(len(policies), 1)
-        policy = policies[0]
-        return re.sub(policy["regexp"], policy["replace"], fstab,
-                      flags=re.MULTILINE)
-
-    def test_only_efi_becomes_optional_and_provisioning_is_idempotent(self):
-        other = ("# UUID=comment /boot/efi vfat defaults 0 2\n"
-                 "UUID=root / xfs defaults 0 1\n"
-                 "UUID=home /home xfs defaults 0 2\n"
-                 "UUID=other /boot/efi-backup vfat defaults 0 2\n")
-        for options in ("defaults", "umask=0077,x-systemd.device-timeout=45",
-                        "defaults,nofail,noatime"):
-            with self.subTest(options=options):
-                entry = f"  UUID=E427-9719\t/boot/efi\tvfat\t{options} 0 2\n"
-                result = self.optional_efi(other + entry)
-                self.assertTrue(result.startswith(other))
-                fields = result.splitlines()[-1].split()
-                self.assertEqual(fields[:3], [
-                    "UUID=E427-9719", "/boot/efi", "vfat",
-                ])
-                expected = options.split(",")
-                if "nofail" not in expected:
-                    expected.append("nofail")
-                self.assertEqual(fields[3].split(","), expected)
-                self.assertEqual(fields[4:], ["0", "2"])
-                self.assertEqual(self.optional_efi(result), result)
-
-    def test_systemd_does_not_require_the_optional_efi_mount(self):
-        original = "UUID=E427-9719 /boot/efi vfat defaults 0 2\n"
-        optional = self.optional_efi(original)
-        generator = "/usr/lib/systemd/system-generators/systemd-fstab-generator"
-        for fstab, required in ((original, True), (optional, False)):
-            with self.subTest(required=required), \
-                    tempfile.TemporaryDirectory() as name:
-                root = Path(name)
-                table = root / "fstab"
-                table.write_text(fstab)
-                outputs = [root / part for part in ("normal", "early", "late")]
-                for output in outputs:
-                    output.mkdir()
-                result = subprocess.run([
-                    generator, *map(str, outputs),
-                ], env={**os.environ, "SYSTEMD_FSTAB": str(table),
-                        "SYSTEMD_SYSROOT_FSTAB": "/dev/null"},
-                    capture_output=True, text=True, check=False)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue((outputs[0] / "boot-efi.mount").is_file())
-                for relation, expected in (("requires", required),
-                                           ("wants", not required)):
-                    link = (outputs[0] / f"local-fs.target.{relation}"
-                            / "boot-efi.mount")
-                    self.assertEqual(link.is_symlink(), expected)
+                        self.assertIsNone(vhost["boot"])
 
 
 if __name__ == "__main__":

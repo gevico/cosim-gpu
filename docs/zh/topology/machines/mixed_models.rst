@@ -24,12 +24,16 @@ mixed-models 机器
      - devices/pci/qemu-edu.yaml
    machines:
      - id: m0
-       vhost: {use: vhost-x86-rocm}
+       vhost:
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices:
          - {use: mi300x, count: 2}
          - {use: qemu-edu, count: 2}
 
-- 机器数量：1（``m0``\ ）；主机使用 ``vhost-x86-rocm``。
+- 机器数量：1（``m0``\ ）；主机使用 ``vhost-x86`` 并指定 ``ubuntu/24.04/x86_64/rocm/7.0`` 镜像。
 - 设备标识符：``mi300x-0``\ 、``mi300x-1``\ 、``qemu-edu-0``\ 、``qemu-edu-1``\ 。
 - ``qemu-edu`` 不声明私有内存区域；内存池只累加 2 × 16 GiB 的 VRAM。
 
@@ -46,7 +50,7 @@ mixed-models 机器
      - 1 台（``m0``\ ）
      - ``resources/machines/mixed-models.yaml``
    * - vHost 配置
-     - ``vhost-x86-rocm``\ ：``q35``\ 、``kvm``\ 、8 GiB RAM、4 vCPU
+     - ``vhost-x86``\ ：``q35``\ 、``kvm``\ 、8 GiB RAM、4 vCPU
      - ``resources/vhosts/qemu.yaml``
    * - gem5 设备
      - 2 × ``mi300x``\ ，各 16 GiB VRAM、40 CU
@@ -75,7 +79,7 @@ mixed-models 机器
      - 说明
    * - 客户机 OS
      - Ubuntu 24.04.2 LTS，内核 6.8.0-124-generic
-     - ``vhost-x86-rocm`` 通过 ``vhost.image`` 选择镜像配方
+     - 由 ``vhost.image`` 选择镜像配方
    * - GPU 驱动
      - ``amdgpu``\ ，固定参数
      - 只作用于 gem5 MI300X 设备
@@ -86,8 +90,8 @@ mixed-models 机器
      - gem5 性能模型 + QEMU 功能模型
      - QEMU 设备以 ``-machine x-remote`` 与 ``x-vfio-user-server`` 启动
    * - 客户机初始化
-     - ``cosim-gpu-initialize.service``
-     - 只处理 AMD PCI 设备
+     - ``resources/devices/gpu/mi300x/initialize.sh``
+     - 运行期由设备 ``[guest]`` 注入，只处理 AMD PCI 设备
 
 运行该机器
 ----------
@@ -95,7 +99,7 @@ mixed-models 机器
 .. code-block:: bash
 
    # 校验与预览
-   just run-cli validate resources/machines/mixed-models.yaml  --assets
+   just check-topology resources/machines/mixed-models.yaml  --assets
    just run-topology resources/machines/mixed-models.yaml --dry-run
    # 启动会话
    just run-topology resources/machines/mixed-models.yaml

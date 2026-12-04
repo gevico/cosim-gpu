@@ -196,20 +196,18 @@ to accommodate slower device discovery under TCG; the regression boot deadline
 remains 300 seconds. Device dependencies remain required and missing devices
 still time out.
 
-Keep recipe-owned scripts, services and configuration in ``files/`` and refer
-to them as ``{{ playbook_dir }}/files/<filename>``. The builder records recipe
-sources and declared input contents; changes cause it to re-evaluate whether
-an existing image can be reused.
+Declare every provisioning input in ``[provision.files]`` and reference it as
+``{{ cosim_provision_files.<name> }}``. The builder fingerprints the recipe,
+playbook and these explicit files. Regression profiles and guest test
+preparation do not invalidate the image build. Local declared files are staged
+with the playbook; shared files can live elsewhere in the workspace.
 
-The repository's ROCm 7.0 recipe uses ``[provision.files]`` to reference
-``mi200.rom``, ``mi300.rom``, ``mi300_discovery`` and ``mi350_discovery`` under
-``third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/``. The
-``gem5-resources`` submodule supplies these files; the recipe declares their
-inputs and installation destinations. The MI300X device template, ROM test
-and regression provenance use the same ``mi300.rom`` from that submodule.
-``just build-disk``, ``just build-rocm-assets`` and ``just test-cosim-vfio-user``
-initialize it first. ``just build-gpu-app`` also reads GPU application sources
-from it.
+Distribution configuration owned by the image (such as
+``serial-getty-override.conf``) stays in ``files/``. Device identity, model
+firmware and initialization scripts are declared in ``device.toml``
+(``[guest]``) under ``resources/devices/`` and injected at runtime rather than
+baked into OS images. ``just build-image <recipe-id>`` initializes source
+modules inferred from the recipe's declarations.
 
 Exported files: result
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -480,10 +478,10 @@ Commands
 
 .. code-block:: bash
 
-   just ci-rocm-assets list
-   just ci-rocm-assets inspect <recipe-id>
-   just ci-rocm-assets validate <recipe-id>
-   just ci-rocm-assets build <recipe-id>
+   just image list
+   just image inspect <recipe-id>
+   just image validate <recipe-id>
+   just image build <recipe-id>
 
 ``inspect`` reads configuration and cache status. ``validate`` checks Packer
 and Ansible configuration. ``build`` builds the image or reuses an existing

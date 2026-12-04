@@ -47,7 +47,7 @@ What the session does
    and listening marker.
 6. Start the host QEMU, complete the QMP handshake and boot the guest from
    the direct kernel.
-7. After boot, ``cosim-gpu-initialize.service`` finishes GPU initialization in about 40 s.
+7. After boot, run ``resources/devices/gpu/mi300x/initialize.sh`` (automatically staged and run by the regression runner) to write the ROM and load ``amdgpu``.
 
 .. note::
 

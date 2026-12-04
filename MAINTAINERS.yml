@@ -107,7 +107,7 @@
     - zevorn
     - fengyuanyu1
   files:
-    - resources/device_simulators/rocjitsu/
+    - resources/simulators/rocjitsu/
     - resources/devices/gpu/mi455x/
   files-regex:
     - ^third_party/rocm-systems$
@@ -128,20 +128,6 @@
     SST configurations that connect several simulated accelerators into a
     multi-node topology.
 
-Agent Skills:
-  status: maintained
-  maintainers:
-    - zevorn
-    - fengyuanyu1
-  files:
-    - .agents/
-    - AGENTS.md
-    - CLAUDE.md
-  labels:
-    - "area: agent skills"
-  description: >-
-    Vendored agent workflows and the agent rules for this repository.
-
 Build System and CI:
   status: maintained
   maintainers:
@@ -152,23 +138,22 @@ Build System and CI:
     - .gitignore
     - .gitmodules
     - justfile
-    - scripts/host/build.sh
+    - scripts/ci/ci.just
     - scripts/host/dev.sh
     - scripts/host/Dockerfile.dev
-    - resources/device_simulators/
+    - resources/simulators/
+    - resources/execution.py
     - scripts/ci/runtime_artifact.py
     - scripts/ci/test_runtime_artifact.py
     - scripts/ci/test_qemu_toolchain.py
     - scripts/ci/test_workflow_contract.py
-    - scripts/ci/wait_gem5.py
-    - scripts/ci/test_wait_gem5.py
+    - scripts/ci/wait_runtime.py
+    - scripts/ci/test_wait_runtime.py
     - scripts/ci/test_regression_profile.py
-    - scripts/ci/test_image_update_policy.py
     - scripts/ci/verify_runtime_artifact.py
     - scripts/ci/image_artifact.py
     - scripts/ci/verify_image_artifact.py
     - scripts/ci/prepare_image_host.sh
-    - scripts/ci/verify_rocm_assets.py
     - scripts/host/cosim-image
     - scripts/__init__.py
   labels:
@@ -183,6 +168,8 @@ Documentation:
     - zevorn
     - fengyuanyu1
   files:
+    - AGENTS.md
+    - CLAUDE.md
     - docs/
     - LICENSE
     - README.md
@@ -192,7 +179,7 @@ Documentation:
     - "area: documentation"
   description: >-
     Project documentation: RST sources with Chinese primary and an English
-    mirror, built with Sphinx and published to GitHub Pages.
+    mirror, built with Sphinx and published to GitHub Pages, plus agent rules.
 
 vHost Image:
   status: maintained
@@ -202,7 +189,6 @@ vHost Image:
   files:
     - resources/__init__.py
     - resources/images/
-    - resources/scripts/
   labels:
     - "area: vHost image"
   description: >-
@@ -229,10 +215,10 @@ vHost Tests:
     - zevorn
     - fengyuanyu1
   files:
-    - scripts/host/run_cosim_tests.sh
     - scripts/ci/guest_console.py
     - scripts/ci/ci_lifecycle.py
-    - scripts/ci/run_rocm.py
+    - scripts/ci/run_regression.py
+    - resources/regression.py
     - scripts/ci/test_guest_console.py
     - scripts/ci/test_ci_lifecycle.py
     - scripts/ci/test_image_process.py
@@ -266,10 +252,6 @@ QEMU Frontend:
   maintainers:
     - zevorn
     - fengyuanyu1
-  files:
-    - scripts/host/cosim_launch.sh
-    - scripts/host/cosim_lib.sh
-    - scripts/host/cosim_preflight.sh
   files-regex:
     - ^third_party/qemu$
   labels:

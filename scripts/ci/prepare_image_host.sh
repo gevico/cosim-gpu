@@ -31,6 +31,5 @@ fi
 sudo apt-get clean
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-    binutils openssh-client python3-venv \
-    xorriso curl unzip perl libdigest-sha-perl gh
+    gh python3-yaml
 df -h "$GITHUB_WORKSPACE"

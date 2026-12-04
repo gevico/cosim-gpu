@@ -26,10 +26,7 @@ amdgpu_dkms_version = "1:6.14.14.30100000-2204008.24.04"
 pytorch_index_url = "https://download.pytorch.org/whl/rocm6.0"
 
 [provision.files]
-mi200_rom = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi200.rom"
-mi300_rom = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi300.rom"
-mi300_discovery = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi300_discovery"
-mi350_discovery = "third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/mi350_discovery"
+serial_getty = "resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/serial-getty-override.conf"
 
 [result]
 kernel = "kernel"

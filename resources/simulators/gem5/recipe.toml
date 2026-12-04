@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+
+[source]
+path = "third_party/gem5"
+
+[build]
+entry = "build.py"
+config = "VEGA_X86"
+binary = "gem5.opt"
+files = ["ext/libvfio-user/libvfio-user.a"]
+arguments = ["GOLD_LINKER=True", "--linker=gold"]
+
+[runtime]
+entry = "run.py"
+needs_source = true

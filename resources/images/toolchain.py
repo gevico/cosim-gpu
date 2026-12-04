@@ -192,10 +192,11 @@ def packer_variables(
     *,
     ssh_private_key_file: Path,
     ssh_public_key: str,
+    base_image: str | None = None,
 ) -> dict:
     return {
         "recipe_id": recipe.identifier,
-        "base_image": recipe.base_url,
+        "base_image": base_image or recipe.base_url,
         "base_checksum": recipe.base_sha256,
         "qemu_binary": str(tools.qemu),
         "output_directory": str(stage / "packer-output"),

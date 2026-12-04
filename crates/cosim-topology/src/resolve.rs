@@ -10,10 +10,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
-use crate::adapter::{Adapter, CommandTemplate, QemuDevice, TemplateDevice};
+use crate::adapter::{CommandTemplate, TemplateDevice};
 use crate::model::{
-    Device, DeviceModel, DirectBoot, Disk, DiskBus, DiskFormat, DiskMode, GuestHints, Identifier,
-    ImageRecipe, Machine, MemoryRegion, Pci, Program, Role, SerialReady, Topology, Vhost,
+    Compute, Device, DeviceGuest, DeviceModel, DirectBoot, Disk, DiskBus, DiskFormat, DiskMode,
+    GuestHints, Identifier, ImageRecipe, Machine, MemoryRegion, ModelChecks, Pci, Program, Role,
+    SerialReady, ShutdownMode, Topology, Vhost,
 };
 use crate::raw;
 use crate::size::ByteSize;
@@ -36,6 +37,7 @@ struct Kind {
     model: DeviceModel,
     command: CommandTemplate,
     max_devices: Option<usize>,
+    qmp: bool,
 }
 
 impl Kinds {
@@ -51,11 +53,16 @@ impl Kinds {
                     kind.max_devices.is_none() || kind.role == Role::Vhost,
                     "kind {name}: max_devices applies to vhost kinds"
                 );
+                ensure!(
+                    !kind.qmp || kind.role == Role::Device,
+                    "kind {name}: qmp applies to device kinds"
+                );
                 let kind = Kind {
                     role: kind.role,
                     model: kind.model,
                     command,
                     max_devices: kind.max_devices,
+                    qmp: kind.qmp,
                 };
                 Ok((name, kind))
             })
@@ -101,7 +108,11 @@ pub(crate) fn topology(
     }
     unique(machines.iter().map(|machine| &machine.id), "machine")?;
     validate_machines(&machines)?;
-    Ok(Topology { source, machines })
+    Ok(Topology {
+        source,
+        inputs: Vec::new(),
+        machines,
+    })
 }
 
 fn validate_machines(machines: &[Machine]) -> Result<()> {
@@ -190,11 +201,15 @@ struct DeviceEntry {
 struct DevicePrototype {
     kind: String,
     model: DeviceModel,
-    adapter: Adapter,
+    adapter: TemplateDevice,
     program: Program,
     regions: Vec<MemoryRegion>,
     pci: Pci,
+    compute: Compute,
+    guest: DeviceGuest,
+    shutdown: ShutdownMode,
     guest_hints: GuestHints,
+    checks: ModelChecks,
     recipe: Option<String>,
 }
 
@@ -204,12 +219,16 @@ impl DevicePrototype {
             id,
             kind: self.kind.clone(),
             recipe: self.recipe.clone(),
-            model: self.model,
+            model: self.model.clone(),
             adapter: self.adapter.clone(),
             program: self.program.clone(),
             regions: self.regions.clone(),
             pci: self.pci.clone(),
+            compute: self.compute.clone(),
+            guest: self.guest.clone(),
+            shutdown: self.shutdown,
             guest_hints: self.guest_hints.clone(),
+            checks: self.checks.clone(),
         }
     }
 }
@@ -309,7 +328,7 @@ fn vhost(raw: raw::Vhost, kinds: &Kinds) -> Result<(Vhost, usize)> {
     let kind_name = raw.kind.context("vhost.kind is required")?;
     let kind = kinds.get(&kind_name, Role::Vhost)?;
     ensure!(
-        kind.model == DeviceModel::Qemu,
+        kind.model.as_str() == "qemu",
         "vhost kind {kind_name} must use model: qemu"
     );
     let command = CommandTemplate::from_parts(raw.runtime.argv, raw.runtime.command)
@@ -338,6 +357,7 @@ fn vhost(raw: raw::Vhost, kinds: &Kinds) -> Result<(Vhost, usize)> {
         "vhost.image supplies the boot disk; explicit vhost disks cannot set boot: true"
     );
     let vhost = Vhost {
+        model: kind.model.clone(),
         kind: kind_name,
         command,
         program: program(binary, raw.runtime.env)?,
@@ -364,22 +384,10 @@ fn vhost(raw: raw::Vhost, kinds: &Kinds) -> Result<(Vhost, usize)> {
     Ok((vhost, capacity))
 }
 
-/// Kinds that a device may reference.
-enum DeviceKind<'a> {
-    QemuDevice,
-    Declared(&'a Kind),
-}
-
 fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
     let kind_name = raw.kind.context("device kind is required")?;
-    let kind = match kind_name.as_str() {
-        QemuDevice::KIND => DeviceKind::QemuDevice,
-        name => DeviceKind::Declared(kinds.get(name, Role::Device)?),
-    };
-    let model = match kind {
-        DeviceKind::QemuDevice => DeviceModel::Qemu,
-        DeviceKind::Declared(kind) => kind.model,
-    };
+    let kind = kinds.get(&kind_name, Role::Device)?;
+    let model = kind.model.clone();
     let ready_log = raw
         .ready_log
         .map(|marker| {
@@ -390,6 +398,7 @@ fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
             Ok(marker)
         })
         .transpose()?;
+    let qmp = raw.qmp.unwrap_or(kind.qmp);
     if let Some(vectors) = raw.pci.msix_vectors {
         ensure!(
             (1..=2048).contains(&vectors),
@@ -397,22 +406,25 @@ fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
         );
     }
     let regions = regions(raw.memory_regions)?;
-    let command =
-        CommandTemplate::from_parts(raw.runtime.argv, raw.runtime.command).context("runtime")?;
-    let adapter = match (command, kind) {
-        (Some(command), _) => template_device(command, ready_log, raw.config, raw.entry, raw.args)?,
-        (None, DeviceKind::QemuDevice) => {
-            ensure!(raw.entry.is_none(), "qemu-device does not accept entry");
-            Adapter::QemuDevice(QemuDevice::new(raw.config, raw.args, &regions, ready_log)?)
-        }
-        (None, DeviceKind::Declared(kind)) => template_device(
-            kind.command.clone(),
-            ready_log,
-            raw.config,
-            raw.entry,
-            raw.args,
-        )?,
-    };
+    let command = CommandTemplate::from_parts(raw.runtime.argv, raw.runtime.command)
+        .context("runtime")?
+        .unwrap_or_else(|| kind.command.clone());
+    let adapter = template_device(
+        command,
+        ready_log,
+        qmp,
+        raw.config,
+        raw.model_file,
+        raw.entry,
+        raw.args,
+    )?;
+    ensure!(
+        raw.checks.commands.iter().all(|command| {
+            command.first().is_some_and(|program| !program.is_empty())
+                && command.iter().all(|argument| !argument.contains('\0'))
+        }),
+        "model checks require nonempty command programs without NUL"
+    );
     let binary = raw.runtime.binary.context("runtime.binary is required")?;
     Ok(DevicePrototype {
         kind: kind_name,
@@ -421,7 +433,11 @@ fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
         program: program(binary, raw.runtime.env)?,
         regions,
         pci: raw.pci,
+        compute: raw.compute,
+        guest: raw.guest,
+        shutdown: raw.shutdown,
         guest_hints: raw.guest_hints,
+        checks: raw.checks,
         recipe: raw.recipe,
     })
 }
@@ -429,18 +445,25 @@ fn device(raw: raw::Device, kinds: &Kinds) -> Result<DevicePrototype> {
 fn template_device(
     command: CommandTemplate,
     ready_log: Option<String>,
+    qmp: bool,
     config: Option<PathBuf>,
+    model_file: Option<PathBuf>,
     entry: Option<PathBuf>,
     args: Map<String, Value>,
-) -> Result<Adapter> {
-    let ready_log = ready_log.context("custom device commands require ready_log")?;
-    Ok(Adapter::Template(TemplateDevice {
+) -> Result<TemplateDevice> {
+    ensure!(
+        ready_log.is_some() || qmp,
+        "device requires ready_log or qmp probe"
+    );
+    Ok(TemplateDevice {
         command,
         ready_log,
+        qmp,
         config,
+        model_file,
         entry,
         args,
-    }))
+    })
 }
 fn program(binary: String, env: BTreeMap<String, String>) -> Result<Program> {
     ensure!(

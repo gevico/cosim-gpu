@@ -11,12 +11,15 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-import image_artifact
-import verify_rocm_assets
-from image_artifact import (
-    Scope, find_image, image_bundle_root, image_manifest_member, verify_image,
+from scripts.ci import image_artifact
+from scripts.ci.ci_lifecycle import Lifecycle
+from scripts.ci.image_artifact import (
+    Scope,
+    find_image,
+    image_bundle_root,
+    image_manifest_member,
+    verify_image,
 )
-from ci_lifecycle import Lifecycle
 from resources.images.bundle import write_manifest
 from resources.images.errors import ImageError
 from resources.images.fingerprint import digest_json, sha256_file
@@ -30,13 +33,26 @@ RECIPE_ID = "ubuntu/24.04/x86_64/rocm/7.0"
 
 class HistoricalImageReuseTests(unittest.TestCase):
     def records(self, **scope_changes):
-        scope = {"id": 10, "head_repository_id": 7, "head_branch": "topic",
-                 **scope_changes}
+        scope = {
+            "id": 10,
+            "head_repository_id": 7,
+            "head_branch": "topic",
+            **scope_changes,
+        }
         return [
-            {"id": 31, "name": "rocm-guest-tag-10-1", "expired": False,
-             "workflow_run": scope},
-            {"id": 32, "name": "rocm-image-logs-tag-10-1", "expired": False,
-             "size_in_bytes": 1024, "workflow_run": scope},
+            {
+                "id": 31,
+                "name": "guest-tag-10-1",
+                "expired": False,
+                "workflow_run": scope,
+            },
+            {
+                "id": 32,
+                "name": "image-logs-tag-10-1",
+                "expired": False,
+                "size_in_bytes": 1024,
+                "workflow_run": scope,
+            },
         ]
 
     def test_later_ci_run_selects_the_earlier_matching_image(self):
@@ -151,8 +167,6 @@ class RecipeArtifactVerificationTests(unittest.TestCase):
                 )
                 with self.assertRaises(ImageError):
                     verify_image(output, "different-key", recipe_id)
-            with patch.object(verify_rocm_assets, "ROOT", workspace):
-                verify_rocm_assets.check(output, recipe_id)
             self.assertEqual(sha256_file(output / "disk"), original)
             self.assertEqual((output / "manifest.json").read_bytes(), manifest)
 
@@ -168,7 +182,7 @@ class ImageBundleRootTests(unittest.TestCase):
     def test_finds_manifest_in_nested_download_layout(self):
         with tempfile.TemporaryDirectory() as temporary:
             download = Path(temporary)
-            bundle = download / "rocm-guest-38995128420-1"
+            bundle = download / "guest-38995128420-1"
             bundle.mkdir()
             (bundle / "manifest.json").write_text("{}\n")
 
@@ -185,6 +199,38 @@ class ImageBundleRootTests(unittest.TestCase):
             (second / "manifest.json").write_text("{}\n")
 
             with self.assertRaisesRegex(
-                ValueError, "expected one ROCm artifact manifest"
+                ValueError, "expected one image artifact manifest"
             ):
                 image_bundle_root(download)
+
+    def test_github_retries_transient_5xx_and_fails_fast_on_4xx(self):
+        sleeps = []
+        with patch.object(
+            image_artifact.time, "sleep", side_effect=sleeps.append
+        ), patch.object(
+            image_artifact,
+            "_github_once",
+            side_effect=[
+                image_artifact.TransientGitHubError(
+                    "gh: Server Error (HTTP 502)"
+                ),
+                b'{"ok": true}',
+            ],
+        ) as once:
+            result = image_artifact.github(
+                ["repos/owner/repo"], Lifecycle(), attempts=3, base_delay=1.5
+            )
+        self.assertEqual(result, b'{"ok": true}')
+        self.assertEqual(once.call_count, 2)
+        self.assertEqual(sleeps, [1.5])
+        with patch.object(
+            image_artifact.time, "sleep"
+        ) as sleep, patch.object(
+            image_artifact,
+            "_github_once",
+            side_effect=image_artifact.ArtifactMissing("HTTP 404"),
+        ) as once:
+            with self.assertRaises(image_artifact.ArtifactMissing):
+                image_artifact.github(["repos/owner/repo"], Lifecycle())
+        self.assertEqual(once.call_count, 1)
+        sleep.assert_not_called()

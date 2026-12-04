@@ -33,8 +33,8 @@
      - gem5 未连接或已经崩溃
    * - ``insmod`` 报错
      - 内核版本与 DKMS 模块不匹配
-   * - ``cosim-gpu-initialize.service`` 失败
-     - ``journalctl -u cosim-gpu-initialize``
+   * - 设备初始化脚本失败
+     - 检查回归串口日志或运行 ``resources/devices/gpu/<device>/initialize.sh`` 的输出
    * - BAR 布局 probe 返回 -12
      - 检查 ``MI300XVfioUser`` 导出的 BAR 区域描述
 
@@ -56,7 +56,7 @@
    * - 根因
      - 五种 BIOS 发现方式在 cosim 下全部失败，驱动打印 ``Unable to locate a BIOS ROM`` 后继续执行，RAS 初始化路径在 ``atom_context`` 为空时仍调用解析函数。
    * - 修复
-     - 在 ``modprobe`` 之前写入 ROM，命令见 :doc:`guest_parameters` 的 VGA ROM 一节；``cosim-gpu-initialize.service`` 会自动完成。
+     - 在 ``modprobe`` 之前写入 ROM，命令见 :doc:`guest_parameters` 的 VGA ROM 一节；由 ``resources/devices/gpu/mi300x/initialize.sh`` 自动完成。
 
 4.2 PSP / SMU 固件加载失败
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -251,7 +251,7 @@
    * - 根因
      - 磁盘镜像缺少 ``amddrm_exec.ko.zst`` 这个 DKMS 模块，TTM 内存管理器初始化失败，``drm_dev_enter()`` 返回 ``-EACCES``。
    * - 修复
-     - 用 ``just build-disk`` 重新构建磁盘镜像，并确认 ``/lib/modules/6.8.0-124-generic/updates/dkms/amddrm_exec.ko.zst`` 存在。
+     - 用 ``just build-image <recipe-id>`` 重新构建磁盘镜像，并确认 ``/lib/modules/6.8.0-124-generic/updates/dkms/amddrm_exec.ko.zst`` 存在。
 
 4.15 驱动 hw_init 失败后 rmmod 导致 oops
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -293,8 +293,6 @@
 - 版本矩阵：:doc:`version_matrix`
 
 - 文件与会话目录：:doc:`files_and_artifacts`
-
-- 遗留 launcher 参数：:doc:`legacy_launcher_flags`
 
 - 客户机驱动要求：:ref:`sim-guest-driver`
 

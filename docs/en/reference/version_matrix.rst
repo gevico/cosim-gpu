@@ -2,10 +2,11 @@
 
 .. _ref-version-matrix:
 
-Version matrix
-==============
+Version and provenance sources
+==============================
 
-This page is the single source of truth for versions and images. Every record distinguishes a recorded value, a minimum version and the way to verify it: recorded values reproduce a run, minimum versions decide compatibility, and the verification method tells you how to check the working tree.
+Versions are owned by source gitlinks and resource recipes. This page points
+to those authorities rather than maintaining another set of revision numbers.
 
 Component versions
 ------------------
@@ -14,159 +15,52 @@ Component versions
    :header-rows: 1
 
    * - Component
-     - Version or value
-     - Type
-     - Evidence
-   * - QEMU (recorded submodule)
-     - v11.1.2, commit ``4fc49f46``
-     - recorded
-     - ``third_party/qemu/VERSION``; ``git ls-tree HEAD qemu``
-   * - gem5 (submodule)
-     - ``gevico/gem5`` branch ``gevico/cosim-gpu``; current checkout ``v25.0.0.0-961-gcc9d5dd248``
-     - recorded
-     - ``git submodule status gem5``; ``git -C gem5 describe --tags --always``
-   * - gem5 build target
-     - ``VEGA_X86``
-     - fixed
-     - ``gem5_build_dir`` in ``justfile``
-   * - GPU model
-     - MI300X, gfx942, PCI ``0x1002`` and ``0x74a0``
-     - fixed
-     - ``resources/devices/gpu/mi300x/gem5.yaml``
-   * - Coherence protocol
-     - ``GPU_VIPER``
-     - fixed
-     - ``third_party/gem5/configs/example/gpufs/Disjoint_VIPER.py``
+     - Canonical source
+     - Inspect
+   * - Source submodules
+     - Top-level gitlinks; URLs in ``.gitmodules``
+     - ``git submodule status`` and ``git ls-tree HEAD third_party/``
+   * - Simulator builds
+     - ``resources/simulators/<name>/recipe.toml`` and its build entry
+     - ``just run-simulator-recipe <name>``
+   * - Development environment
+     - ``scripts/host/Dockerfile.dev`` and ``dev-image``
+     - Environment artifact ``manifest.json`` and exact Docker image ID
    * - Rust
-     - 1.95 or newer
-     - minimum
-     - ``rust-version`` in ``Cargo.toml``
-   * - Guest operating system
-     - Ubuntu 24.04.2 LTS
-     - recorded
-     - image ``recipe.toml``
-   * - Guest kernel
-     - ``6.8.0-124-generic``
-     - recorded
-     - image ``recipe.toml``
-   * - ROCm
-     - 7.0 (apt repositories ``amdgpu/7.0`` and ``rocm/apt/7.0``)
-     - recorded
-     - ``provision.yml``
-   * - amdgpu DKMS
-     - matches ROCm 7.0
-     - recorded
-     - ``provision.yml``
-   * - PyTorch wheel channel
-     - ``rocm6.0``
-     - recorded
-     - ``provision.yml`` (channel pinned inside the image)
-   * - Guest ROM and discovery firmware
-     - ``mi200.rom``, ``mi300.rom``, ``mi300_discovery``, ``mi350_discovery``
-     - recorded
-     - ``provision.yml``; files under the image recipe ``files/``
-   * - Packer
-     - 1.16.1
-     - recorded
-     - image ``build.sh``
-   * - Packer plugins
-     - qemu 1.1.7, ansible 1.1.6
-     - recorded
-     - image ``image.pkr.hcl``
+     - Workspace ``rust-version`` and development Dockerfile
+     - ``rustc --version`` in the selected build environment
+   * - Host dependencies
+     - :doc:`../getting_started/requirements`
+     - Check tools in the environment used for the build
 
-The QEMU submodule record is the v11.1.2 release commit. The ``qemu`` checkout in a working tree may sit on another branch, so use ``git -C qemu describe --tags --always`` before building; the QEMU version in release notes refers to the recorded gitlink.
-
-Images and containers
----------------------
-
-.. list-table::
-   :header-rows: 1
-
-   * - Name
-     - Role
-     - Source
-   * - ``cosim-dev:local``
-     - development container image for builds and the launcher
-     - ``just dev-image`` from ``scripts/host/Dockerfile.dev`` (Ubuntu 24.04, third_party/gem5/QEMU build dependencies, Rust)
-   * - ``ghcr.io/third_party/gem5/gpu-fs:latest``
-     - build image for guest GPU test programs; default of ``GPU_APP_BUILD_IMAGE`` for ``just build-gpu-tests`` and ``just build-gpu-app``
-     - external image; override with ``GPU_APP_BUILD_IMAGE``
-   * - Guest kernel and disk
-     - ``build/rocm-local-installed/kernel`` and ``build/rocm-local-installed/disk``
-     - ``just build-disk``: builds a raw bundle under ``build/rocm-local``, then installs it here
-
-``ghcr.io/third_party/gem5/gpu-fs`` only builds guest GPU programs and is not the runtime image of a cosim session; the legacy shell launcher runs the mounted gem5 binary in ``cosim-dev:local``, built with ``just dev-image``.
-
-Guest image recipe
+Images and outputs
 ------------------
 
-The repository contains exactly one guest image recipe, with the following identity and artifacts:
+The machine selects its guest image and device implementations. Image versions
+and package pins live in ``resources/images/recipes/<id>/``; device identity and
+model data live in ``resources/devices/``. ``build/images/<id>/manifest.json``
+records the actual exported files, image format, resolved versions and hashes.
+A recipe may export a separate kernel or boot the kernel in its disk.
 
-.. list-table::
-   :header-rows: 1
+.. code-block:: bash
 
-   * - Item
-     - Value
-   * - Recipe identifier
-     - ``ubuntu/24.04/x86_64/rocm/7.0``
-   * - Role and architecture
-     - ``vhost``, ``x86_64``
-   * - Directory
-     - ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/``
-   * - Build entry points
-     - ``build.sh``; template ``image.pkr.hcl``; provisioning ``provision.yml``
-   * - Artifacts
-     - ``vmlinux-rocm70`` kernel and the ``disk-image`` directory
-   * - Guest disk
-     - about 55 GB; the build needs about 60 GB of free space
-   * - Build and check recipes
-     - ``just build-disk``, ``just build-rocm-assets``, ``just check-rocm-image``, ``just check-rocm-syntax``, ``just test-rocm-assets``
+   just image list
+   just image inspect ubuntu/24.04/x86_64/rocm/10.3
+   just run-cli inspect resources/machines/ubuntu-mi455x.yaml
+
+Simulator outputs follow ``build.output`` or the default
+``build/<simulator>/<host_arch>/<config>/``. The QEMU recipe uses ``build/qemu/``
+for all selected executable targets and its image tools.
 
 Provenance and verification
 ---------------------------
 
-Use these commands to record and check build provenance:
+A simulator artifact records its source, build key, environment identity,
+selected targets and payload checksums. Reuse retains the original build run
+and source while recording the current publication. Runtime model inputs do
+not invalidate compilation; they are recorded with regression/session evidence.
 
-.. code-block:: bash
-
-   git submodule status gem5 qemu ext/libvfio-user
-   cat third_party/qemu/VERSION
-   git -C gem5 describe --tags --always
-   just ci-gem5-key
-   just ci-rocm-assets key
-
-- The gem5 cache key combines the project commit, gem5 commit, development image, build recipe and build arguments; see ``scripts/ci/runtime_artifact.py``.
-
-- The guest image ``manifest.json`` records the recipe identifier, kernel release, image format and SHA-256 of kernel and disk; see ``scripts/host/cosim-image``.
-
-- CI artifacts are named after the workflow run and retained for a fixed number of days; reuse across runs verifies the original provenance, see ``scripts/ci/image_artifact.py`` and ``scripts/ci/runtime_artifact.py``.
-
-Sources and maintenance
------------------------
-
-Version information comes from these files; update this page when upgrading:
-
-- ``third_party/qemu/VERSION`` and the repository gitlink: QEMU version.
-
-- ``git submodule status gem5`` and ``justfile``: gem5 checkout and build target.
-
-- ``Cargo.toml``: minimum Rust version.
-
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/recipe.toml``: guest OS and kernel.
-
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/provision.yml``, ``build.sh`` and ``image.pkr.hcl``: ROCm, PyTorch channel, ROM and build-tool versions.
-
-Related pages
--------------
-
-- Build artifact paths, session directories and source map (the artifact table lives there): :doc:`files_and_artifacts`
-
-- Install and build flow: :ref:`gs-install`
-
-- Environment and prerequisites: :ref:`gs-requirements`
-
-- CI and artifact reuse: :ref:`contrib-ci`
-
-- Commands and options: :ref:`launcher-cli`
-
-- Known issues caused by version mismatch: :doc:`known_issues`
+Image reuse checks the base image, declared provisioning inputs and tools.
+Guest tests have separate source/configuration provenance and verdicts.
+Build success, image integrity and guest workload correctness are distinct
+checks; see :ref:`contrib-ci`.

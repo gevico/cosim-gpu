@@ -5,8 +5,8 @@
 CI
 ==
 
-This page covers the repository's GitHub Actions workflows, the fast checks, the
-build caches and the ROCm regression.
+CI and local builds resolve the same machine, simulator, device, image and test
+recipes. The public orchestration does not map image versions to backend names.
 
 Workflow overview
 -----------------
@@ -15,228 +15,133 @@ Workflow overview
    :header-rows: 1
 
    * - Workflow
-     - Trigger
-     - Purpose
-   * - ``docs.yml``
-     - Push/PR touching ``docs/**``, ``justfile`` or the READMEs
-     - Build both languages, run the bilingual and site checks; deploy GitHub
-       Pages from ``main``
+     - Responsibility
    * - ``ci.yml``
-     - Push/PR to ``main``
-     - Host-side checks; session and image-tool tests build the pinned QEMU submodule
+     - Rust, Python, session lifecycle, workflow syntax, patch and maintainer checks.
    * - ``build.yml``
-     - Push/PR to ``main``, or manual dispatch
-     - Select recipe checks and run gem5/full regression when required
+     - Dependency selection, shared build environment, simulator producer matrix and final regression gate.
    * - ``image.yml``
-     - Called by ``build.yml`` via ``workflow_call``
-     - Validate, build or reuse one recipe and publish its image; optionally run
-       ROCm regression with the local image
-   * - ``assigner.yml``
-     - ``pull_request_target`` and issue label events
-     - Add labels, request reviews and assign an owner from ``MAINTAINERS.yml``
+     - Reusable image preparation, verified runtime restoration and recipe-selected regression.
+
+The final gate requires all selected producers and image/regression jobs to
+succeed. Failed, cancelled or unexpectedly skipped required jobs cannot pass.
+Documentation-only changes can skip the heavy build/regression jobs.
 
 Fast checks
 -----------
 
-The jobs in ``ci.yml`` run on every push and pull request:
+``ci.yml`` runs five jobs: ``Static Checks`` (workflow lint, checkpatch,
+maintainers, ShellCheck and modprobe parameters), one cached
+``Build QEMU (x86_64)`` producer shared by ``Rust Topology and Runtime`` and
+``CI helper tests``, and ``GPU Kernel Compile``. Unit tests for build entries
+use disposable source/tool fixtures; they do not prove real GPU behavior.
 
-Session and image-tool tests first run ``just ci-build-qemu`` to build QEMU
-and its image tools under ``build/qemu/`` from the pinned submodule.
+.. code-block:: bash
 
-Image builders run ``just ci-prepare-image-host <recipe>`` before Packer
-validation. The recipe loader selects the guest architecture and invokes
-``just ci-build-qemu <architecture>`` so a RISC-V image receives
-``build/qemu/qemu-system-riscv64``, with matching source-built image tools.
-The architecture selector does not change the build Host architecture.
+   just check-all
+   just test-python
+   just check-rust
+   just build-workloads
 
-- ``Rust Topology and Runtime``: ``just check-cosim``,
-  ``just test-cosim-integration`` and ``just test-cosim-memory``.
-- ``CI helper tests``: ``python3 -m unittest discover
-  -s scripts/ci -p 'test_*.py' -v``.
-- ``Checkpatch``: ``just check-patch`` against the pull request base or the
-  pre-push commit; falls back to ``HEAD^`` when no earlier commit is available.
-- ``Maintainers``: installs ``scripts/ci/requirements.txt`` and runs
-  ``just check-maintainers``.
-- ``ShellCheck``: runs ``just check-shell``.
-- ``Modprobe Params (Regression #9)``: runs ``just check-modprobe-params``.
-- ``GPU Kernel Compile``: runs ``just build-gpu-tests``.
-
-A failing ``Checkpatch`` job blocks the pull request. Fix the reported lines,
-amend or rebase the commits, and force-push the branch. The docs workflow runs
-``docs/scripts/build.sh``, then ``docs/scripts/check_i18n.py`` and
-``docs/scripts/verify_build.py``; builds from ``main`` are published to
-GitHub Pages.
+Run ``just build-simulator qemu`` before the image-tool tests if its local
+output is missing. Real guest regression additionally requires the selected
+simulator, verified image and launcher.
 
 Selecting recipe checks
 -----------------------
 
-``build.yml`` compares the complete PR changes against the target branch, or
-the revisions before and after a push:
+``scripts/ci/plan.py`` follows the Rust resolver's ``inspect`` output, simulator
+recipes, device resources, declared image provisioning files and test recipes.
+A changed shared input selects every consumer, including references from a
+different image directory. Unclassified shared code or removed declarations
+select the full gate. Manual dispatch may name one image recipe; an empty input
+selects all image regression profiles.
 
-- Changes only under ``docs/`` or to the two READMEs skip heavy checks.
-- Changes only to existing recipe directories and documentation select those
-  recipes. Each selected recipe prepares an image and runs the HIP regression.
-- Shared files, workflows, unknown paths, and removed or moved recipes select
-  all existing recipes, each once.
-
-Recipes come from existing ``recipe.toml`` files. Every selected recipe must
-also provide ``regression.toml``; a missing profile fails selection instead of
-silently skipping GPU tests. An initial push without a previous revision checks
-all recipes; a failed comparison fails the check. For manual dispatch, set
-``recipe`` to build or reuse and test just that recipe, or leave it empty to test
-all recipes. Either path prepares gem5 and requires the HIP workloads to pass.
-
-Each recipe job validates real Packer/Ansible configuration, prepares a verified
-image, and checks artifact integrity and reuse isolation before running GPU
-workloads. Packer boot alone does not prove the final image works with its
-simulation topology. Jobs currently use Ubuntu x86_64 runners. Recipes still
-need matching QEMU, firmware and acceleration; new platforms supply their
-environment setup and regression profile.
+The build matrix contains one row per required simulator with the union of its
+executable targets. For example, the MI455X machine needs QEMU and rocjitsu;
+it does not need gem5 or MI300X model checks. Several devices sharing a simulator
+still use one producer. QEMU targets are combined across vHosts and device models.
 
 Build caches and artifacts
 --------------------------
 
-The Ubuntu test-image recipe disables periodic APT activity before installing
-packages. It stops and masks update timers, masks the corresponding services,
-and waits for any running update to finish without terminating package work.
-The resulting image keeps automatic updates disabled; package changes are made
-through a new recipe build. Final cache cleanup still fails on error.
+The development environment is built or restored once and published separately.
+All simulator producers, image validation/builds and regression jobs execute in
+that exact ``COSIM_ENV=container`` image identity. A simulator cache key
+contains its source revision, build recipe, implementation and declared extra
+inputs, target set, public build command, workflow and environment identity.
+Private ELF shared libraries inside the simulator build output are
+automatically packaged with the runtime artifact and verified before
+restoration. Runtime model changes do not rebuild the simulator. Cache reuse
+preserves the original build source, run and attempt; publication records the
+current run. Every payload is checked before restoration.
 
-All selected recipes use the image and GPU regression flow in ``image.yml``:
+Image keys use the base URL/hash, provisioning playbook, explicitly declared
+files and image-builder tools. Remote base cloud images are prefetched with
+resumable ``curl`` and verified into ``build/cache/packer/base/`` (cached in CI
+by ``base_sha256``) before Packer runs. Regression profiles and guest test
+preparation are runtime inputs and do not invalidate a built image. Source
+revisions and CI run numbers alone do not invalidate an otherwise matching
+image. Retained images remain isolated by source repository and branch and must
+pass complete bundle verification before reuse.
 
-- ``Build gem5 (VEGA_X86)`` builds gem5 once. The cache key comes from
-  ``just ci-gem5-key`` and covers the gem5 inputs, the related just recipes and
-  configuration, the build task, helper scripts and the Dockerfile.
-  Only explicitly listed gem5 and development-container just settings are used;
-  vHost recipes, image output paths and other vHost configuration do not affect
-  the gem5 cache key. A cache hit
-  preserves the original ``build_source`` and ``build_run``; the current
-  source revision and run identity are recorded separately. Changing
-  ``COSIM_GEM5_CACHE_EPOCH`` rebuilds the toolchain environment. The artifact
-  contains the binary, the ``libvfio-user.a`` needed by model tests, the
-  development container image and a SHA-256 manifest; ``just ci-reuse-gem5``
-  publishes it as this run's immutable artifact, and
-  ``just test-runtime-artifact`` verifies its integrity and provenance.
-- ``Image preparation and GPU regression`` validates the recipe's real Packer builder and provisioners,
-  then looks for a verified retained image from the same source branch. The
-  image key covers relevant file hashes, recipe contents, the QEMU toolchain,
-  the image builder and the disk format; reuse
-  validates the input identity and every product hash. Changing
-  ``COSIM_ROCM_IMAGE_EPOCH`` from its default ``1`` resolves packages again.
-  The finished image records the software versions declared by its recipe and
-  the SHA-256 values in ``manifest.json``.
-- ``Recipe (<recipe>)`` calls ``image.yml`` once per selected recipe. Image
-  preparation starts alongside gem5 and synchronizes before GPU testing.
-  CI helper tests are a separate host-side check, labelled ``CI helper tests``.
-- ``ROCm regression gate`` always runs and rejects failed or cancelled jobs.
-  Jobs skipped by the selection conditions do not block it. Configure this gate
-  as a required check in branch protection.
+Development environments, simulator runtimes and guest bundles are retained for
+two days; diagnostic and regression artifacts are retained for fourteen days.
 
-The ``gem5-runtime-*`` and ``rocm-guest-*`` artifacts are retained for two
-days; ``rocm-image-logs-*`` and the regression evidence are retained for fourteen
-days. Dispatch ``build.yml`` manually for the full pipeline, or supply
-``recipe`` to check a single recipe. Image artifact names contain a digest of
-the recipe identifier so one run can publish several recipes independently.
+Recipe-selected regression
+--------------------------
 
-Image reuse also works across CI runs on the same source branch. The input key
-does not contain the project commit or CI run ID, and CModel source is not an
-image input. A CModel-only change can therefore reuse a matching image built by
-an earlier run. The new runner still downloads the bundle and verifies its
-identity and hashes. Missing, expired or changed inputs cause a new image build;
-there is no fallback that skips HIP tests. The current two-day image retention
-and source-branch isolation still apply.
+Each image job first restores the selected vHost tools, then prepares and
+verifies its image inside the shared development container while device
+simulator producers run in parallel. It later waits for the remaining
+simulators and restores only those runtimes. A simulator already used by the
+vHost is not downloaded again. The job runs shared session checks and the model
+checks declared by the selected concrete device implementations. These commands
+receive the resolved device JSON as ``COSIM_DEVICE_CONTEXT`` and run in the
+selected development environment. Check sources are initialized when the checks
+run; model checks are deduplicated by device implementation/configuration.
 
-ROCm regression
----------------
+The waiter selects the matching producer in the same workflow run (retrying
+transient GitHub API 5xx responses with backoff). It fails on producer failure
+or cancellation. Failed-job reruns can reuse successful producers from an
+earlier attempt: identical start/end timestamps identify the original execution
+and its immutable artifact. A missing or expired artifact cannot be replaced
+with an unrelated build.
 
-Each image and its regression run in one job so the verified disk and kernel
-stay on the runner's local filesystem. GitHub-hosted jobs each receive a
-`fresh runner instance <https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job>`_;
-matching ``runs-on`` labels and ``needs`` dependencies do not colocate jobs.
-A unique label can target one persistent self-hosted runner, but file retention
-and cleanup would then be our responsibility.
+``scripts/ci/run_regression.py`` runs each declared workload in a fresh session.
+The guest entry must exit successfully and produce its recipe's result pattern;
+the runner also verifies declared environment values and session cleanup.
+A numerical test must declare a numerical result marker, not just process exit.
+The image and tests stay in one job so the verified disk need not move to
+another hosted runner.
 
-Image preparation and the separate gem5 job run concurrently. The image job has
-no gem5 ``needs`` dependency: after preparing its local image, it runs
-``just ci-wait-gem5``. This queries the latest gem5 producer execution in the current run up to the
-current attempt, fails if it failed or was cancelled, and waits at most two hours
-for success and its matching immutable artifact. Retrying only failed jobs may
-reuse the successful producer from an earlier attempt of the same run. GitHub
-may copy its successful job record into the new attempt without executing it
-again. Records with the same start and completion times identify that original
-execution; its artifact retains the original attempt number. Only then does it
-download and restore gem5. No background step is required: gem5 was already running while the
-image was being prepared. The normal regression gate still requires all jobs.
+Test recipe ownership
+---------------------
 
-This preserves parallel preparation without transferring the system disk to a
-second runner. In the motivating run, gem5 runtime download took about one
-minute and guest-image download about fifty minutes; these are observations,
-not transfer guarantees. Images are still published for reuse by later runs,
-which verify exact inputs and every product hash. Each recipe job allows five hours for image preparation and regression.
+Regression profiles live under ``tests/regressions/<name>.toml`` and declare
+``machine``, optional ``overlays`` and ``suite``. Device initialization
+scripts, firmware, compute ISA and shutdown mode come from the selected
+device's ``device.toml`` and simulator recipe rather than the OS image. The
+referenced ``tests/recipes/<suite>/recipe.toml`` declares:
 
-A recipe opts into full GPU regression through ``regression.toml`` beside its
-``recipe.toml``. It references a machine YAML under ``resources/machines`` and a
-guest preparation script in its own recipe directory. Machine/vHost templates
-own boot parameters; the runner selects QEMU using the image recipe architecture
-and verifies the selected bundle. It does not infer boot settings from Ubuntu
-or from the build Host. Ubuntu prepares its initialization service and ROM;
-openRuyi prepares its native compiler environment and loads amdgpu. Both recipes
-provide root serial console access. The common ``tests/rocm_regression.sh`` is
-shared through read-only 9p and owns GPU checks, compilation and execution.
+- ``entry``: guest script relative to the suite directory;
+- ``files``: shared destination paths mapped to workspace-relative inputs;
+- ``workloads``: records with ``name``, ``source`` and ``pass_pattern``;
+- optional default ``environment`` and ``unset`` values.
 
-The combined job performs these steps:
-
-1. Prepare source-built QEMU and image tools; validate Packer, build or adopt a
-   retained image, and check image integrity, reuse and source isolation.
-2. Publish the image for later runs while retaining its local disk and kernel.
-3. Synchronize with this run's successful gem5 producer, download its immutable
-   runtime artifact and restore the verified binary and development image.
-4. Run the session memory, MI300X model and vfio-user ROM checks, and build the
-   Rust launcher.
-5. Run ``just test-rocm-regression`` with the local image and recipe identifier;
-   preserve diagnostics even on failure, with distinct artifact names per recipe.
-
-``just test-rocm-regression <output> <assets> <recipe>`` uses the Rust launcher
-and the machine referenced by that recipe and creates a private disk overlay per case. It
-defaults to 4 GiB of guest RAM, 4 GiB of VRAM and two guest CPUs; the 8 GiB pool
-fits the hosted runner's shared-memory capacity and leaves memory for the
-simulator. ``--memory``, ``--vram`` and ``--cpus`` override these
-values.
-
-The programs are ``vector_add``, ``gemm``, ``reduction``,
-``transpose``, ``prefix_scan`` and ``histogram``. Each guest checks the
-recipe preparation, amdgpu, KFD, render devices and the gfx942 agent reported by
-``rocminfo``, then compiles and executes the HIP program with
-``HSA_ENABLE_INTERRUPT=0``. Success requires its numerical PASS result, a zero
-process exit status, and successful launcher cleanup; a timeout after printing
-PASS still fails. Execution stops at the first failure and the aggregate verdict
-requires every listed program to pass.
-
-The ``rocm-regression-*`` artifact keeps the complete serial and model logs,
-topology and command manifests, source revisions, binary digests, per-program
-verdicts and ``matrix.tsv``.
-
-Reproducing locally
--------------------
+The HIP suite owns HIP compilation, GPU checks and the workload set. Target ISA
+and compiler flags come from ``[compute]`` in ``device.toml``. Another vendor's
+suite supplies its own entry, inputs and expectations without ROCm fields or
+runner changes. The vHost, concrete device and simulator are selected by the
+referenced machine.
 
 .. code-block:: bash
 
-   python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v  # CI helper tests
-   just test-legacy-build-image    # legacy build entry against host Docker
-   just test-cosim-memory          # competing session reservations and release
-   just test-cosim-integration     # sessions, cancellation and log retention
-   just test-runtime-artifact <source> <output>  # runtime cache integrity and provenance
-   just test-rocm-artifact <key> <output>        # image selection and isolation
+   just test-regression artifacts/my-regression \
+       build/images/ubuntu/24.04/x86_64/rocm/10.3 \
+       ubuntu-mi455x
 
-   # ROCm image and regression
-   just build-rocm-assets
-   just test-rocm-assets
-   just test-rocm-regression <output> <assets> <recipe>
-
-Related pages
--------------
-
-- :doc:`workflow`
-- :doc:`patch_check`
-- :ref:`gs-guest-image`
-- :ref:`ref-version-matrix`
+The output contains provenance, per-workload manifests/logs/verdicts, the result
+matrix and an overall verdict. Session metadata includes effective model inputs.
+Build fixtures and metadata checks must not be reported as successful guest GPU
+regressions.
