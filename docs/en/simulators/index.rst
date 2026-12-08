@@ -43,6 +43,7 @@ Chapter Contents
    gem5/index
    guest_driver
    debugging_models
+   ttsim
 
 Recommended Reading Path
 -------------------------

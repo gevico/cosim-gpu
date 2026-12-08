@@ -44,6 +44,10 @@ class SelectionTests(unittest.TestCase):
                 ["ubuntu/24.04/x86_64/rocm/10.3"],
                 {"qemu", "rocjitsu"},
             ),
+            "ubuntu-wormhole": (
+                ["ubuntu/24.04/x86_64/tt-kmd/2.13.1-pre"],
+                {"qemu", "ttsim"},
+            ),
             "openruyi-mi300x": (
                 ["openruyi/2026.09/riscv64/rocm/7.2.4"],
                 {"qemu", "gem5"},
@@ -70,7 +74,7 @@ class SelectionTests(unittest.TestCase):
         )
         self.assertEqual(
             result["regressions"],
-            ["ubuntu-mi300x", "ubuntu-mi455x"],
+            ["ubuntu-mi300x", "ubuntu-mi455x", "ubuntu-wormhole"],
         )
 
     def test_unrelated_device_changes_do_not_select_other_simulators(self):
@@ -116,7 +120,8 @@ class SelectionTests(unittest.TestCase):
         result = select(self.index, [], full=True)
         builds = result["simulators"]["include"]
         self.assertEqual(
-            [row["simulator"] for row in builds], ["gem5", "qemu", "rocjitsu"]
+            [row["simulator"] for row in builds],
+            ["gem5", "qemu", "rocjitsu", "ttsim"]
         )
         qemu = next(row for row in builds if row["simulator"] == "qemu")
         self.assertEqual(

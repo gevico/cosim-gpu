@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+[source]
+path = "third_party/qemu"
+[build]
+entry = "build.py"
+config = "Release"
+binary = "qemu-system-x86_64"
+files = ["libttsim.so"]
+arguments = ["--host-march=x86-64-v2"]
+inputs = ["dependencies.toml", "qemu-ttsim.patch", "host-march.patch"]
+[runtime]
+binary = "python3"
+entry = "run.py"

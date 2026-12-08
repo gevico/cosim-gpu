@@ -30,6 +30,7 @@ REGRESSIONS = (
     ("ubuntu-mi300x", "gem5"),
     ("openruyi-mi300x", "gem5"),
     ("ubuntu-mi455x", "rocjitsu"),
+    ("ubuntu-wormhole", "ttsim"),
 )
 
 
@@ -163,8 +164,12 @@ class RegressionProfileTests(unittest.TestCase):
                     self.assertTrue(overlay.is_file())
                 subprocess.run(["bash", "-n", str(profile.entry)], check=True)
                 env, unset, shutdown = runtime_environment(profile, resolved)
-                self.assertIn("COSIM_TEST_GPU_ISA", env)
-                self.assertIn("COSIM_TEST_HIPFLAGS", env)
+                if name == "ubuntu-wormhole":
+                    self.assertNotIn("COSIM_TEST_GPU_ISA", env)
+                    self.assertNotIn("COSIM_TEST_HIPFLAGS", env)
+                else:
+                    self.assertIn("COSIM_TEST_GPU_ISA", env)
+                    self.assertIn("COSIM_TEST_HIPFLAGS", env)
                 if name == "ubuntu-mi455x":
                     self.assertEqual(shutdown, "poweroff")
                     self.assertIn("HSA_ENABLE_SDMA", unset)

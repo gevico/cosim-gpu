@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+diff --git a/src/rules.py b/src/rules.py
+index b076a0e..ef20110 100644
+--- a/src/rules.py
++++ b/src/rules.py
+@@ -33 +33,2 @@ def rules(ctx):
+-        compile_opts += ['-march=x86-64-v4' if ctx.env.get('X86_64_V4') == '1' else '-march=x86-64-v3']
++        host_march = ctx.env.get('TTSIM_HOST_MARCH', 'x86-64-v3')
++        compile_opts += ['-march=x86-64-v4' if ctx.env.get('X86_64_V4') == '1' else f'-march={host_march}']
