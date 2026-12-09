@@ -82,6 +82,22 @@ checks with ``qemu-img``. Regression sessions use fresh overlays so a workload
 cannot modify the verified base disk. Successful image construction does not
 prove device behavior: run the selected test recipe separately.
 
+Image construction records a verification stamp under
+``build/cache/image-verification/``. Launches reuse it while the manifest and
+the payloads' filesystem identity, size, modification time and change time
+match. A missing or stale stamp triggers full verification; successful launches
+refresh the stamp. Dry runs verify without writing cache files.
+Files changed during verification are rejected and receive no fresh stamp.
+
+Changes to ``provision.yml``, ``recipe.toml`` or declared build inputs produce a
+warning at launch and in the dry-run image state. The existing intact image
+remains runnable with its original input and disk hashes. Run
+``just build-guest-image <recipe-id>`` when you want the current recipe built.
+New manifests record the exported kernel as well as the disk format and payload
+list, so later changes to the recipe's output declarations do not change how
+an existing bundle boots. Older manifests use the current recipe's kernel
+selection when they have no kernel record.
+
 .. code-block:: bash
 
    just test-regression artifacts/image-regression \

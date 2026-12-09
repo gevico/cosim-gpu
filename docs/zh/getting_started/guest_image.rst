@@ -75,6 +75,17 @@ Bundle 校验检查身份、每个产物的哈希，以及通过 ``qemu-img`` �
 回归会话使用新的 overlay，工作负载不能修改已校验的基础磁盘。
 镜像构建成功不能证明设备行为，还需单独运行所选测试配方：
 
+构建完成后会在 ``build/cache/image-verification/`` 记录验证凭据。
+启动时比较 manifest，以及产物的文件身份、大小、修改时间与变更时间；匹配时直接复用凭据。
+凭据缺失或失效时执行完整校验，通过后刷新凭据。dry-run 执行校验，但不写入缓存。
+校验期间发生文件变更时会拒绝通过，并且不会发布新的有效凭据。
+
+``provision.yml``、``recipe.toml`` 或声明的构建输入发生变化时，启动器与 dry-run
+镜像状态会提示配方已变更。已有且完整的镜像仍可运行，并保留其原始输入哈希和磁盘哈希。
+需要构建当前配方时，执行 ``just build-guest-image <recipe-id>``。
+新 manifest 除磁盘格式和产物列表外，还记录导出的内核；后续修改配方中的输出声明，
+不会改变已有 bundle 的启动方式。没有内核记录的旧 manifest 使用当前配方的内核选择。
+
 .. code-block:: bash
 
    just test-regression artifacts/image-regression \

@@ -308,6 +308,14 @@ fn print_image_provenance(image: &ImageState) {
         "image: {} (input={input}, disk={disk}, built={built})",
         image.recipe.id
     );
+    if !image.warnings.is_empty() {
+        eprintln!(
+            "warning: image {} was built from different inputs; continuing with the existing bundle. Run `just build-guest-image {}` to build the current recipe: {}",
+            image.recipe.id,
+            image.recipe.id,
+            image.warnings.join("; ")
+        );
+    }
 }
 
 fn short_hash(value: Option<&str>) -> &str {

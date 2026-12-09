@@ -26,12 +26,18 @@ def verify_bundle(
     *,
     use_stamp: bool = False,
     write_stamp: bool = True,
+    match_recipe: bool = True,
 ) -> dict:
     if directory.is_symlink() or not directory.is_dir():
         raise ImageError(
             f"image bundle must be a regular directory: {directory}"
         )
     manifest_path = directory / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ImageError(
+            f"image manifest must be a regular file: {manifest_path}"
+        )
+    observed_states = {"manifest.json": _file_state(manifest_path)}
     manifest = read_json(manifest_path)
     if (
         manifest.get("schema") != 1
@@ -44,7 +50,10 @@ def verify_bundle(
         raise ImageError("image manifest input fingerprint is invalid")
     if expected_key is not None and input_key != expected_key:
         raise ImageError("image bundle was built from different inputs")
-    if manifest.get("disk_format") != recipe.disk_format:
+    disk_format = manifest.get("disk_format")
+    if disk_format not in {"raw", "qcow2"}:
+        raise ImageError("invalid image manifest disk format")
+    if match_recipe and disk_format != recipe.disk_format:
         raise ImageError(
             "image manifest disk format does not match its recipe"
         )
@@ -53,8 +62,19 @@ def verify_bundle(
         "disk",
         *(result_file.name for result_file in recipe.result_files),
     }
-    if not isinstance(files, dict) or set(files) != expected_files:
+    if (
+        not isinstance(files, dict)
+        or "disk" not in files
+        or (match_recipe and set(files) != expected_files)
+    ):
         raise ImageError("image manifest does not describe its disk")
+    kernel_file = manifest.get("kernel", recipe.kernel_file)
+    if kernel_file is not None and (
+        not isinstance(kernel_file, str) or kernel_file not in files
+    ):
+        raise ImageError("image manifest kernel must name a payload file")
+    if match_recipe and kernel_file != recipe.kernel_file:
+        raise ImageError("image manifest kernel does not match its recipe")
     for name in sorted(files, key=lambda item: (item == "disk", item)):
         record = files[name]
         if not isinstance(name, str) or not isinstance(record, dict):
@@ -70,6 +90,7 @@ def verify_bundle(
             raise ImageError(f"invalid image size entry: {name}")
         if record["size"] != path.stat().st_size:
             raise ImageError(f"image artifact size mismatch: {name}")
+        observed_states[name] = _file_state(path)
     if use_stamp and _stamp_matches(workspace, directory, manifest):
         return manifest
     for name, record in files.items():
@@ -79,7 +100,6 @@ def verify_bundle(
     qemu_img = qemu_img_binary(workspace)
     if qemu_img is None:
         raise ImageError("qemu-img is required to verify an image bundle")
-    disk_format = manifest.get("disk_format")
     disk = directory / "disk"
     disk_info = json.loads(subprocess.check_output([
         str(qemu_img), "info", "--output=json", "-f", disk_format, str(disk),
@@ -91,8 +111,8 @@ def verify_bundle(
             [str(qemu_img), "check", "-q", "-f", "qcow2", str(disk)],
             check=True,
         )
-    if recipe.kernel_file:
-        kernel = directory / recipe.kernel_file
+    if kernel_file:
+        kernel = directory / kernel_file
         with kernel.open("rb") as stream:
             header = stream.read(64)
         # magic2 identifies the RISC-V Linux Image header, also with EFI stubs.
@@ -112,8 +132,16 @@ def verify_bundle(
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
+    if any(
+        state != _file_state(directory / name)
+        for name, state in observed_states.items()
+    ):
+        raise ImageError("image bundle changed during verification")
     if write_stamp:
-        mark_verified_bundle(workspace, recipe, directory, manifest)
+        mark_verified_bundle(
+            workspace, recipe, directory, manifest,
+            verified_states=observed_states,
+        )
     return manifest
 
 
@@ -122,9 +150,11 @@ def mark_verified_bundle(
     recipe: ImageRecipe,
     directory: Path,
     manifest: dict,
+    *,
+    verified_states: dict | None = None,
 ) -> None:
     path = directory.resolve()
-    states = {
+    states = verified_states if verified_states is not None else {
         name: _file_state(directory / name)
         for name in ["manifest.json", *manifest["files"]]
     }
@@ -207,6 +237,7 @@ def write_manifest(
         "input_key": fingerprint["input_key"],
         "inputs": fingerprint["inputs"],
         "disk_format": recipe.disk_format,
+        "kernel": recipe.kernel_file,
         "kernel_release": recipe.variables.get("kernel_release"),
         "files": files,
         "built_at": datetime.now(timezone.utc).isoformat(),

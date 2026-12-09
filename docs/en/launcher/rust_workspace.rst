@@ -38,7 +38,7 @@ Module Responsibilities
    * - ``crates/cosim-topology/src/layout.rs``
      - Memory pools and guest physical ranges for a given ``PageSize``.
    * - ``crates/cosim-runtime/src/env.rs``, ``images.rs``, ``layout.rs``, ``plan.rs``
-     - ``ExecEnv``, pure-Rust image bundle inspection (``manifest.json`` and provenance), ``SessionLayout`` and the serializable ``Plan``.
+     - ``ExecEnv``, image inspection through the shared Python bundle verifier and its verification cache, ``SessionLayout`` and the serializable ``Plan``.
    * - ``crates/cosim-runtime/src/session.rs``, ``node.rs``, ``probe.rs``
      - Session resources, node type states, dependency leases, readiness probes and the verdict.
    * - ``crates/cosim-runtime/src/process.rs``, ``resource.rs``, ``disk.rs``, ``manifest.rs``

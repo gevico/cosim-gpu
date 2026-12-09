@@ -49,13 +49,15 @@ def inspect_recipe(
     identifier: str,
     *,
     cache_verification: bool = False,
+    runtime: bool = False,
 ) -> dict:
     root = workspace.resolve()
     recipe = load_recipe(root, identifier)
     output = recipe.output_path(root)
     fingerprint = None
-    status = "build-required"
+    status = "missing" if runtime else "build-required"
     reasons: list[str] = []
+    warnings: list[str] = []
     cached_manifest = None
     if output.exists() or output.is_symlink():
         try:
@@ -65,15 +67,21 @@ def inspect_recipe(
                 output,
                 use_stamp=True,
                 write_stamp=cache_verification,
+                match_recipe=not runtime,
             )
-            reasons.extend(
-                reusable_input_issues(root, recipe, cached_manifest["inputs"])
+            input_issues = reusable_input_issues(
+                root, recipe, cached_manifest["inputs"]
             )
+            if runtime:
+                warnings.extend(input_issues)
+            else:
+                reasons.extend(input_issues)
             status = "rebuild-required" if reasons else "ready"
-        except (OSError, ValueError, ImageError) as error:
-            status = "rebuild-required"
+        except (OSError, ValueError, ImageError,
+                subprocess.CalledProcessError) as error:
+            status = "invalid" if runtime else "rebuild-required"
             reasons.append(str(error))
-    if status != "ready":
+    if status != "ready" and not runtime:
         missing = missing_inputs(root, recipe)
         tools, missing_tools = inspect_toolchain(root, recipe)
         missing.extend(missing_tools)
@@ -87,6 +95,11 @@ def inspect_recipe(
             "input_key": cached_manifest["input_key"],
             "inputs": cached_manifest["inputs"],
         }
+    disk_format = recipe.disk_format
+    kernel_file = recipe.kernel_file
+    if runtime and status == "ready" and cached_manifest is not None:
+        disk_format = cached_manifest["disk_format"]
+        kernel_file = cached_manifest.get("kernel", kernel_file)
     return {
         "recipe": {
             "id": recipe.identifier,
@@ -99,14 +112,22 @@ def inspect_recipe(
         "status": status,
         "input_key": fingerprint["input_key"] if fingerprint else None,
         "inputs": fingerprint["inputs"] if fingerprint else None,
+        "disk_sha256": (
+            cached_manifest["files"]["disk"]["sha256"]
+            if status == "ready" and cached_manifest else None
+        ),
+        "built_at": (
+            cached_manifest.get("built_at")
+            if status == "ready" and cached_manifest else None
+        ),
         "artifact_directory": str(output),
         "disk": str(output / "disk"),
-        "disk_format": recipe.disk_format,
+        "disk_format": disk_format,
         "kernel": (
-            str(output / recipe.kernel_file)
-            if recipe.kernel_file else None
+            str(output / kernel_file) if kernel_file else None
         ),
         "reasons": reasons,
+        "warnings": warnings,
         "commands": [
             ["scripts/host/cosim-image", "validate", recipe.identifier],
             ["scripts/host/cosim-image", "build", recipe.identifier],

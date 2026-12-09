@@ -38,7 +38,7 @@ Rust 工作区
    * - ``crates/cosim-topology/src/layout.rs``
      - 给定 ``PageSize``\ 时计算内存池和客户机物理地址区间。
    * - ``crates/cosim-runtime/src/env.rs``\ 、``images.rs``\ 、``layout.rs``\ 、``plan.rs``
-     - ``ExecEnv``\ 、纯 Rust 镜像产物检查（``manifest.json`` 与溯源元数据）、``SessionLayout``\ 和可序列化的 ``Plan``\ 。
+     - ``ExecEnv``\ 、通过共享 Python 校验器与验证缓存检查镜像产物、``SessionLayout``\ 和可序列化的 ``Plan``\ 。
    * - ``crates/cosim-runtime/src/session.rs``\ 、``node.rs``\ 、``probe.rs``
      - 会话资源、节点类型状态、依赖租约、就绪探测和 verdict。
    * - ``crates/cosim-runtime/src/process.rs``\ 、``resource.rs``\ 、``disk.rs``\ 、``manifest.rs``
