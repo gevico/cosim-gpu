@@ -85,6 +85,12 @@ revisions and CI run numbers alone do not invalidate an otherwise matching
 image. Retained images remain isolated by source repository and branch and must
 pass complete bundle verification before reuse.
 
+After upload, the published-image self-check retries a missing match every five
+seconds for up to two minutes, allowing the Actions artifact list to become
+visible. Input hashes and source repository/branch filters remain unchanged.
+Isolation checks for other inputs or sources still perform a single lookup;
+invalid metadata and API permission errors fail immediately.
+
 Development environments, simulator runtimes and guest bundles are retained for
 two days; diagnostic and regression artifacts are retained for fourteen days.
 

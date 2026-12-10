@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.ci import image_artifact
+from scripts.ci import verify_image_artifact
 from scripts.ci.ci_lifecycle import Lifecycle
 from scripts.ci.image_artifact import (
     Scope,
@@ -29,6 +30,97 @@ from resources.images.recipe import load_recipe
 BUILD_IMAGE_ROOT = "build/images/ubuntu/24.04/x86_64/rocm/7.0"
 IMAGE_ROOT = "images/ubuntu/24.04/x86_64/rocm/7.0"
 RECIPE_ID = "ubuntu/24.04/x86_64/rocm/7.0"
+
+
+class PublishedImageReadinessTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.scope = Scope("owner/repo", 7, "topic")
+        inputs = {"recipe": RECIPE_ID}
+        self.key = digest_json(inputs)
+        self.image = image_artifact.PublishedImage(31, 10, {
+            "schema": 1, "recipe": RECIPE_ID, "inputs": inputs,
+            "input_key": self.key,
+        })
+        self.enterContext(patch.object(
+            verify_image_artifact.time, "monotonic",
+            side_effect=lambda: self.now,
+        ))
+        self.sleep = self.enterContext(patch.object(
+            verify_image_artifact.time, "sleep", side_effect=self.advance,
+        ))
+        self.lookup = self.enterContext(patch.object(
+            verify_image_artifact, "find_image", return_value=self.image,
+        ))
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def wait(self, lifecycle=None, timeout=12):
+        return verify_image_artifact.wait_for_image(
+            self.key, self.scope, lifecycle or Lifecycle(), RECIPE_ID,
+            timeout=timeout,
+        )
+
+    def test_visible_image_returns_without_waiting(self):
+        self.assertEqual(self.wait(), self.image)
+        self.sleep.assert_not_called()
+
+    def test_publication_delay_retries_the_same_selection(self):
+        self.lookup.side_effect = [None, None, self.image]
+        self.assertEqual(self.wait(), self.image)
+        self.assertGreater(self.now, 0)
+        self.assertLess(self.now, 12)
+        for call in self.lookup.call_args_list:
+            self.assertEqual(call.args[:2], (self.key, self.scope))
+            self.assertEqual(call.args[3], RECIPE_ID)
+
+    def test_missing_image_times_out_without_starting_another_lookup(self):
+        def missing(*_args):
+            self.assertLess(self.now, 12)
+            return None
+
+        self.lookup.side_effect = missing
+        with self.assertRaisesRegex(TimeoutError, RECIPE_ID):
+            self.wait()
+        self.assertEqual(self.now, 12)
+        self.assertGreater(self.lookup.call_count, 1)
+
+    def test_cancellation_during_lookup_stops_without_sleeping(self):
+        lifecycle = Lifecycle()
+
+        def cancel(*_args):
+            lifecycle.request("cancelled")
+            return None
+
+        self.lookup.side_effect = cancel
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            self.wait(lifecycle)
+        self.sleep.assert_not_called()
+        self.assertEqual(self.lookup.call_count, 1)
+
+    def test_lookup_errors_are_not_treated_as_publication_delay(self):
+        for error in (ValueError("invalid manifest"), RuntimeError("HTTP 403")):
+            with self.subTest(error=error):
+                self.lookup.side_effect = error
+                with self.assertRaisesRegex(type(error), str(error)):
+                    self.wait()
+                self.sleep.assert_not_called()
+
+    def test_only_the_positive_publication_check_waits(self):
+        self.lookup.side_effect = [None, self.image, None, None, None]
+        with tempfile.TemporaryDirectory() as name, patch.object(
+            verify_image_artifact.Scope, "environment", return_value=self.scope,
+        ), patch.object(
+            verify_image_artifact, "github",
+            side_effect=image_artifact.ArtifactMissing("HTTP 404"),
+        ):
+            output = Path(name) / "evidence"
+            verify_image_artifact.check(self.key, output, RECIPE_ID)
+            verdict = json.loads((output / "verdict.json").read_text())
+        self.assertEqual(verdict["status"], "PASS")
+        self.assertEqual(self.lookup.call_count, 5)
+        self.assertEqual(self.sleep.call_count, 1)
 
 
 class HistoricalImageReuseTests(unittest.TestCase):

@@ -4,22 +4,53 @@ import argparse
 from dataclasses import asdict, replace
 import json
 from pathlib import Path
+import sys
+import time
 import uuid
 
 from scripts.ci.ci_lifecycle import Lifecycle
 from scripts.ci.image_artifact import (
-    ArtifactMissing, Scope, discard_download, find_image, github,
-    record_selection, require_key,
+    ArtifactMissing, PublishedImage, Scope, discard_download, find_image,
+    github, record_selection, require_key,
 )
 from scripts.ci.image_artifact import input_key
+
+
+def wait_for_image(
+    key: str,
+    scope: Scope,
+    lifecycle: Lifecycle,
+    recipe: str,
+    *,
+    timeout: float = 120,
+) -> PublishedImage:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        lifecycle.check()
+        image = find_image(key, scope, lifecycle, recipe)
+        lifecycle.check()
+        if image is not None:
+            return image
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            print(
+                f"Waiting for published image {recipe}; "
+                f"{remaining:.0f}s remaining",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(min(5, remaining))
+    lifecycle.check()
+    raise TimeoutError(
+        f"timed out waiting for published image {recipe} "
+        f"(input_key={key}, source={scope.head_repository}:{scope.branch})"
+    )
 
 
 def check(key: str, output: Path, recipe: str) -> None:
     scope = Scope.environment()
     with Lifecycle().installed() as lifecycle:
-        image = find_image(key, scope, lifecycle, recipe)
-        if image is None:
-            raise AssertionError("no real matching image artifact was found")
+        image = wait_for_image(key, scope, lifecycle, recipe)
         require_key(image.manifest, key)
         token = uuid.uuid4().hex
         changed = {**image.manifest["inputs"], "epoch": token}
