@@ -199,15 +199,20 @@ still time out.
 Declare every provisioning input in ``[provision.files]`` and reference it as
 ``{{ cosim_provision_files.<name> }}``. The builder fingerprints the recipe,
 playbook and these explicit files. Regression profiles and guest test
-preparation do not invalidate the image build. Local declared files are staged
-with the playbook; shared files can live elsewhere in the workspace.
+preparation do not invalidate the image build. During staging, the builder
+copies every declared input—both recipe-local files and shared workspace files
+such as ``resources/images/tasks/*.yml``—into the build staging directory while
+preserving workspace-relative paths, so the build runs against a consistent
+input snapshot.
 
-Distribution configuration owned by the image (such as
-``serial-getty-override.conf``) stays in ``files/``. Device identity, model
-firmware and initialization scripts are declared in ``device.toml``
-(``[guest]``) under ``resources/devices/`` and injected at runtime rather than
-baked into OS images. ``just build-image <recipe-id>`` initializes source
-modules inferred from the recipe's declarations.
+Reusable system provisioning tasks live under ``resources/images/tasks/`` and
+are declared in ``[provision.files]`` and imported via
+``ansible.builtin.import_tasks``; recipe-private data files (such as pinned
+package lists) stay in ``files/``. Device identity, model firmware and
+initialization scripts are declared in ``device.toml`` (``[guest]``) under
+``resources/devices/`` and injected at runtime rather than baked into OS
+images. ``just build-image <recipe-id>`` initializes source modules inferred
+from the recipe's declarations.
 
 Exported files: result
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -241,9 +246,10 @@ image. ``[result]`` may be empty; an omitted ``files`` defaults to an empty list
      - Absolute source file path inside the temporary build VM, without ``..``.
        Here ``guest`` is ordinary terminology for the system running in QEMU.
 
-After declaring an exported file in TOML, the playbook must fetch it as shown
-below. The builder checks that all declared files were fetched before
-verifying and publishing the result.
+After declaring exported files in TOML, the builder automatically runs the
+built-in ``resources/images/ansible/fetch-results.yml`` playbook once
+``provision.yml`` finishes, then verifies and publishes the bundle; recipe
+playbooks do not need to include their own ``fetch`` task.
 
 TOML structure example
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -289,9 +295,10 @@ external file path with actual inputs:
 provision.yml structure and fields
 ----------------------------------
 
-This file uses Ansible's YAML format. The example installs software and
-exports the files declared in TOML. Each recipe supplies its own package,
-driver and configuration steps:
+This file uses Ansible's YAML format. The example installs software; each
+recipe supplies its own package, driver and configuration steps, while files
+declared under ``[result]`` are fetched automatically after the playbook
+completes:
 
 .. code-block:: yaml
 
@@ -304,13 +311,6 @@ driver and configuration steps:
          ansible.builtin.package:
            name: "{{ cosim_recipe_variables.package_name }}"
            state: present
-
-       - name: Fetch declared result files
-         ansible.builtin.fetch:
-           src: "{{ item.guest_path }}"
-           dest: "{{ cosim_result_directory }}/{{ item.name }}"
-           flat: true
-         loop: "{{ cosim_result_files }}"
 
 Play-level fields
 ~~~~~~~~~~~~~~~~~
@@ -392,6 +392,33 @@ Prefer ``command.argv`` for ordinary commands; use ``shell.cmd`` when shell
 syntax is needed. See the
 `Ansible command module <https://docs.ansible.com/projects/ansible-core/2.18/collections/ansible/builtin/command_module.html>`_
 for its behavior.
+
+Shared provisioning tasks
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``resources/images/tasks/`` provides reusable Ansible task files shared across
+distributions. Declare the required task files in ``[provision.files]`` and
+import them with ``ansible.builtin.import_tasks`` so changes automatically
+invalidate fingerprints and trigger CI selection for all consuming recipes:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Task file
+     - Scope
+     - Parameters and purpose
+   * - ``resources/images/tasks/serial-console.yml``
+     - Cross-distribution (systemd)
+     - Enables root autologin on the serial console; optional
+       ``cosim_serial_device`` (defaults to ``ttyS0``).
+   * - ``resources/images/tasks/defer-drivers.yml``
+     - Cross-distribution
+     - Writes ``/etc/modprobe.d/99-cosim-blacklist-<driver>.conf`` for each
+       module in the non-empty list ``cosim_deferred_drivers``.
+   * - ``resources/images/tasks/disable-periodic-apt.yml``
+     - Ubuntu / APT distributions
+     - Disables periodic APT updates, masks update timers and waits for active
+       update services to finish.
 
 Variables supplied by the project
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

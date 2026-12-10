@@ -31,7 +31,8 @@ Fast checks
 -----------
 
 ``ci.yml`` runs five jobs: ``Static Checks`` (workflow lint, checkpatch,
-maintainers, ShellCheck and modprobe parameters), one cached
+maintainers, ShellCheck, modprobe parameters and Packer/Ansible syntax checks
+for all image recipes via ``just check-image-syntax``), one cached
 ``Build QEMU (x86_64)`` producer shared by ``Rust Topology and Runtime`` and
 ``CI helper tests``, and ``GPU Kernel Compile``. Unit tests for build entries
 use disposable source/tool fixtures; they do not prove real GPU behavior.
@@ -52,8 +53,8 @@ Selecting recipe checks
 
 ``scripts/ci/plan.py`` follows the Rust resolver's ``inspect`` output, simulator
 recipes, device resources, declared image provisioning files and test recipes.
-A changed shared input selects every consumer, including references from a
-different image directory. Unclassified shared code or removed declarations
+A changed shared input (such as ``resources/images/tasks/`` or the built-in
+``resources/images/ansible/fetch-results.yml``) selects every consumer. Unclassified shared code or removed declarations
 select the full gate. Manual dispatch may name one image recipe; an empty input
 selects all image regression profiles.
 

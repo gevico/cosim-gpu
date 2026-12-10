@@ -60,6 +60,11 @@
    def build(recipe, output, jobs, arguments, targets):
        """将 recipe.source 编译并把产物写入 output 目录。"""
 
+- **外部源码统一通过 ``third_party/`` 引入**：新模拟器的外部上游源码统一作为 git submodule
+  添加到 ``third_party/<name>``\ （并在 ``[source]`` 中声明 ``path = "third_party/<name>"``，
+  同步登记到 ``MAINTAINERS.yml``），不要在 ``build.py`` 中临时下载源码压缩包（tarball）或
+  单文件再现场打补丁。这样 ``resources/execution.py`` 可以按需初始化子模块，构建缓存与回归
+  溯源（``provenance.json``）可直接复用 gitlink commit 身份并支持离线复现。
 - 产物必须写入 ``output``\ （默认 ``build/<name>/<host_arch>/<config>/``），并包含
   ``recipe.binary`` 以及 ``build.files`` 声明的附加文件或目录（目录名以 ``/`` 结尾）。
   目标 ELF 二进制在 ``output`` 目录内通过 ``DT_NEEDED`` / ``DT_RUNPATH`` 引用的私有
@@ -83,8 +88,8 @@
       schema = 1
 
       [pci]
-      vendor = 0x1002
-      device = 0x74a1
+      vendor_id = 0x1002
+      device_id = 0x74a1
       rom = "third_party/..."          # 可选
 
       [compute]
@@ -164,6 +169,9 @@
 
       machine = "resources/machines/<machine>.yaml"
       suite = "hip"
+
+   公共 CI 测试会自动从配方目录发现模拟器、设备、镜像与回归声明，并按设备元数据校验可选的
+   ``[compute]`` 与 ``[guest]`` 字段；接入新后端时无需修改公共测试中的中央名单。
 
 3. 将新增目录和文件归属到 ``MAINTAINERS.yml`` 中对应或新增的 area。
 

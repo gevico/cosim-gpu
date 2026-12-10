@@ -171,11 +171,13 @@ openRuyi 配方还将 systemd 的默认设备等待期限设为 180 秒，以容
 
 每个 provisioning 输入都需要在 ``[provision.files]`` 中声明，并通过
 ``{{ cosim_provision_files.<name> }}`` 引用。构建器对配方、playbook 与显式文件计算指纹，
-回归配置和客户机测试准备不使镜像构建失效。声明的配方内文件随 playbook 暂存，
-共享文件可以来自工作区的其他目录。
+回归配置和客户机测试准备不使镜像构建失效。构建暂存阶段会把所有声明的输入（包括配方内文件与
+``resources/images/tasks/`` 等工作区共享文件）按相对路径复制到构建暂存目录，保证整个构建
+过程使用一致的输入快照。
 
-镜像自身的发行版配置（如 ``serial-getty-override.conf``）放在 ``files/``；
-设备身份、模型固件和初始化脚本由 ``resources/devices/`` 中的 ``device.toml``\ （``[guest]``）声明，
+可跨配方复用的系统配置任务放在 ``resources/images/tasks/``，通过 ``[provision.files]``
+声明并由 ``ansible.builtin.import_tasks`` 引入；配方私有数据文件（例如软件版本清单）放在
+``files/``。设备身份、模型固件和初始化脚本由 ``resources/devices/`` 中的 ``device.toml``\ （``[guest]``）声明，
 在运行期注入，不再打包进 OS 镜像。
 ``just build-image <recipe-id>`` 从配方声明推导并初始化所需的源码模块。
 
@@ -208,8 +210,9 @@ openRuyi 配方还将 systemd 的默认设备等待期限设为 180 秒，以容
      - 临时构建虚拟机内的源文件绝对路径，不能包含 ``..``。
        这里的 ``guest`` 只是 QEMU 内部系统的通用称呼。
 
-在 TOML 中声明导出文件后，playbook 还需要执行 ``fetch`` 步骤，见后面的例子。
-构建器会检查声明的文件是否全部取回，再验证并发布结果。
+在 TOML 中声明导出文件后，构建器会在 ``provision.yml`` 执行完毕后自动运行内置的
+``resources/images/ansible/fetch-results.yml`` 拉回全部声明文件，再校验并发布结果；
+配方自身的 ``provision.yml`` 无需编写 ``fetch`` 步骤。
 
 TOML 结构示例
 ~~~~~~~~~~~~~
@@ -254,8 +257,8 @@ TOML 结构示例
 provision.yml 写法与字段
 ------------------------
 
-这个文件使用 Ansible 的 YAML 格式。下面示例安装软件并导出 TOML 中声明的文件；
-具体的软件包、驱动和配置步骤由各个配方决定：
+这个文件使用 Ansible 的 YAML 格式。下面示例安装软件；具体的软件包、驱动和配置步骤
+由各个配方决定，``[result]`` 中声明的文件由构建器在剧本完成后自动导出：
 
 .. code-block:: yaml
 
@@ -268,13 +271,6 @@ provision.yml 写法与字段
          ansible.builtin.package:
            name: "{{ cosim_recipe_variables.package_name }}"
            state: present
-
-       - name: Fetch declared result files
-         ansible.builtin.fetch:
-           src: "{{ item.guest_path }}"
-           dest: "{{ cosim_result_directory }}/{{ item.name }}"
-           flat: true
-         loop: "{{ cosim_result_files }}"
 
 安装文件的外层字段
 ~~~~~~~~~~~~~~~~~~
@@ -340,6 +336,30 @@ provision.yml 写法与字段
 
 普通命令优先使用 ``command.argv``；需要 shell 语法时使用 ``shell.cmd``。
 具体行为见 `Ansible command 模块 <https://docs.ansible.com/projects/ansible-core/2.18/collections/ansible/builtin/command_module.html>`_。
+
+共享配置任务
+~~~~~~~~~~~~
+
+``resources/images/tasks/`` 提供可在多发行版之间复用的公共 Ansible 任务文件。配方在
+``[provision.files]`` 中声明所需任务后，通过 ``ansible.builtin.import_tasks`` 引入，
+使修改共享任务时自动更新所有使用者的输入指纹与 CI 选择范围：
+
+.. list-table::
+   :header-rows: 1
+
+   * - 任务文件
+     - 适用范围
+     - 参数与作用
+   * - ``resources/images/tasks/serial-console.yml``
+     - 跨发行版（systemd）
+     - 配置串口 root 自动登录；可选 ``cosim_serial_device``\ （默认 ``ttyS0``）。
+   * - ``resources/images/tasks/defer-drivers.yml``
+     - 跨发行版
+     - 按非空列表 ``cosim_deferred_drivers`` 写入
+       ``/etc/modprobe.d/99-cosim-blacklist-<driver>.conf``，推迟驱动加载。
+   * - ``resources/images/tasks/disable-periodic-apt.yml``
+     - Ubuntu / APT 发行版
+     - 停用周期性 APT 更新，屏蔽自动更新定时器并等待运行中的更新服务结束。
 
 项目传入的变量
 ~~~~~~~~~~~~~~

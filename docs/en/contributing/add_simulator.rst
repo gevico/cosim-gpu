@@ -69,6 +69,13 @@ letters, digits, underscores or hyphens) with at least ``recipe.toml`` and
    def build(recipe, output, jobs, arguments, targets):
        """Build recipe.source and place compiled outputs into output."""
 
+- **Bring external simulator sources in uniformly under ``third_party/``**: add
+  upstream simulator repositories as git submodules at ``third_party/<name>``
+  (referenced via ``[source] path = "third_party/<name>"`` and registered in
+  ``MAINTAINERS.yml``) rather than downloading upstream tarballs or loose files
+  and patching them ad hoc inside ``build.py``. This keeps builds reproducible
+  and lets ``resources/execution.py`` initialize submodules on demand while
+  build caches and regression ``provenance.json`` track exact gitlink commits.
 - Write compiled outputs into ``output`` (default
   ``build/<name>/<host_arch>/<config>/``), including ``recipe.binary`` and any
   extra files or directories (trailing ``/``) listed in ``build.files``. Private
@@ -95,8 +102,8 @@ Maintain device identity and simulator bindings under
       schema = 1
 
       [pci]
-      vendor = 0x1002
-      device = 0x74a1
+      vendor_id = 0x1002
+      device_id = 0x74a1
       rom = "third_party/..."          # Optional
 
       [compute]
@@ -179,6 +186,11 @@ Maintain device identity and simulator bindings under
 
       machine = "resources/machines/<machine>.yaml"
       suite = "hip"
+
+   Shared CI tests discover simulators, devices, image recipes and regressions
+   directly from recipe directories and check optional ``[compute]`` and
+   ``[guest]`` metadata from each device's declaration, so adding a new backend
+   requires no edits to central test lists.
 
 3. Register any new files or directories in ``MAINTAINERS.yml``.
 

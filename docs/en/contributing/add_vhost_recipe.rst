@@ -69,10 +69,13 @@ Pin the base image HTTPS URL and SHA-256, declare build resources (``cpus``,
 ``memory_mb``, ``disk_size``, ``accelerator``) and list exported files under
 ``[result]`` (such as a direct-boot ``kernel`` and package records).
 
-Place recipe-owned OS configuration files (for example
-``serial-getty-override.conf``) in ``files/`` and declare them in
-``[provision.files]`` so their contents are included in the image input
-fingerprint.
+Reusable cross-distribution tasks live under ``resources/images/tasks/``.
+Declare the tasks a recipe uses in ``[provision.files]`` and import them with
+``ansible.builtin.import_tasks`` so they automatically participate in the image
+input fingerprint, staged build snapshot and CI change selection. Place
+recipe-specific assets (such as pinned package lists) in ``files/`` and declare
+them in ``[provision.files]``; do not reach into another recipe's ``files/``
+directory.
 
 Write the provisioning playbook (``provision.yml``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -80,13 +83,26 @@ Write the provisioning playbook (``provision.yml``)
 Write a single ``provision.yml`` following :ref:`ref-vhost-recipe-provision` to
 install the operating system, kernel, software stack and generic guest setup:
 
+- Reuse shared tasks under ``resources/images/tasks/`` via
+  ``ansible.builtin.import_tasks``:
+
+  - ``serial-console.yml``: configures root autologin on the serial console
+    (defaults to ``ttyS0``, overridable via ``cosim_serial_device``).
+  - ``defer-drivers.yml``: writes
+    ``/etc/modprobe.d/99-cosim-blacklist-<driver>.conf`` for each module in
+    ``cosim_deferred_drivers`` so driver loading is deferred until runtime
+    device initialization (run ``update-initramfs`` if initramfs depends on
+    it).
+  - ``disable-periodic-apt.yml``: disables and masks periodic APT updates on
+    Ubuntu/APT-based distributions.
+
+- Files declared under ``[result]`` are fetched automatically by the built-in
+  ``resources/images/ansible/fetch-results.yml`` playbook after
+  ``provision.yml`` completes, so recipe playbooks do not need a manual
+  ``fetch`` task.
 - Install software-stack environment exports and library paths under
   ``/etc/profile.d/cosim-*.sh`` and ``/etc/ld.so.conf.d/`` (and run
   ``ldconfig``).
-- Install a generic ``/etc/modprobe.d/99-cosim-blacklist-amdgpu.conf``
-  (``blacklist amdgpu``) so driver loading is deferred until runtime device
-  initialization (run ``update-initramfs`` if initramfs depends on it).
-- Fetch every declared ``[result]`` file at the end of the playbook.
 
 .. warning::
 
@@ -142,8 +158,9 @@ Start with fast checks that do not build the large image:
    just check-maintainers
    just docs-check
 
-For fast syntax-only validation without booting a build VM, you can also run
-``just check-image-syntax <recipe-id>``.
+For fast syntax-only validation without booting a build VM, run
+``just check-image-syntax <recipe-id>`` (or omit ``<recipe-id>`` to validate
+all image recipes, which CI also runs in ``Static Checks``).
 
 Run full image builds on a Linux KVM host or in the image CI job. ``cosim run``
 consumes already-built bundles and prints their input hash, disk hash and build
