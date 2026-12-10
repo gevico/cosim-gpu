@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Immutable upstream inputs, included in the simulator build identity.
+[ttsim]
+url = "https://codeload.github.com/tenstorrent/ttsim/tar.gz/71a685c91f864223682680df021f779042f7135d"
+sha256 = "e2ecf8e2ab93636034861da8429d79755368833a0ff0a74c85ba724acec5c006"
+[model]
+url = "https://raw.githubusercontent.com/tenstorrent/ttsim-qemu/aa112ebe16f9c4ef68a838fa24fec04090018a28/hw/misc/ttsim.c"
+sha256 = "beefdfb382c823d5999444f2ddf4bf170d3771373a399795507b753212ddb760"

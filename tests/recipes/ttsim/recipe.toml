@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+entry = "run.sh"
+[files]
+"brisc_add.c" = "tests/recipes/ttsim/brisc_add.c"
+[[workloads]]
+name = "brisc_add"
+source = "tests/recipes/ttsim/brisc_add.c"
+pass_pattern = '(?m)^TTSIM_COMPUTE_PASS\r?$'

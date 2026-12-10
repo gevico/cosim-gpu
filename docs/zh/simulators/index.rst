@@ -43,6 +43,7 @@ QEMU 作为 vhost 运行客户机 Linux、amdgpu 驱动和 ROCm 程序，提供 
    gem5/index
    guest_driver
    debugging_models
+   ttsim
 
 推荐阅读路径
 -------------

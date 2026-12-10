@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+diff --git a/configs/devices/aarch64-softmmu/default.mak b/configs/devices/aarch64-softmmu/default.mak
+index ad8028c..63d7842 100644
+--- a/configs/devices/aarch64-softmmu/default.mak
++++ b/configs/devices/aarch64-softmmu/default.mak
+@@ -12,0 +13,2 @@ CONFIG_VMAPPLE=n
++
++CONFIG_TTSIM=y
+diff --git a/configs/devices/i386-softmmu/default.mak b/configs/devices/i386-softmmu/default.mak
+index bc0479a..1d1d512 100644
+--- a/configs/devices/i386-softmmu/default.mak
++++ b/configs/devices/i386-softmmu/default.mak
+@@ -33,0 +34,2 @@
++
++CONFIG_TTSIM=y
+diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
+index 3ed9644..95e719d 100644
+--- a/hw/misc/Kconfig
++++ b/hw/misc/Kconfig
+@@ -265,0 +266,5 @@ source macio/Kconfig
++
++config TTSIM
++    bool
++    default y
++    depends on PCI
+diff --git a/hw/misc/meson.build b/hw/misc/meson.build
+index bb50240..33bc11d 100644
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -174,0 +175,2 @@ system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
++
++system_ss.add(when: 'CONFIG_TTSIM', if_true: files('ttsim.c'))
+diff --git a/include/hw/pci/pci_ids.h b/include/hw/pci/pci_ids.h
+index 16034aa..52751c2 100644
+--- a/include/hw/pci/pci_ids.h
++++ b/include/hw/pci/pci_ids.h
+@@ -239,0 +240,2 @@
++#define PCI_VENDOR_ID_TENSTORRENT  0x1e52
++
+diff --git a/hw/misc/ttsim.c b/hw/misc/ttsim.c
+--- a/hw/misc/ttsim.c
++++ b/hw/misc/ttsim.c
+@@ -340,2 +340,3 @@
+-                     PCI_BASE_ADDRESS_SPACE_MEMORY |
+-                     PCI_BASE_ADDRESS_MEM_TYPE_64,
++                     ttsim_lib.sim_config_rd32(bdf, 0x10) &
++                     (PCI_BASE_ADDRESS_MEM_TYPE_MASK |
++                      PCI_BASE_ADDRESS_MEM_PREFETCH),
+@@ -344,2 +345,3 @@
+-                     PCI_BASE_ADDRESS_SPACE_MEMORY |
+-                     PCI_BASE_ADDRESS_MEM_TYPE_64,
++                     ttsim_lib.sim_config_rd32(bdf, 0x18) &
++                     (PCI_BASE_ADDRESS_MEM_TYPE_MASK |
++                      PCI_BASE_ADDRESS_MEM_PREFETCH),
+@@ -348,2 +350,3 @@
+-                     PCI_BASE_ADDRESS_SPACE_MEMORY |
+-                     PCI_BASE_ADDRESS_MEM_TYPE_64,
++                     ttsim_lib.sim_config_rd32(bdf, 0x20) &
++                     (PCI_BASE_ADDRESS_MEM_TYPE_MASK |
++                      PCI_BASE_ADDRESS_MEM_PREFETCH),

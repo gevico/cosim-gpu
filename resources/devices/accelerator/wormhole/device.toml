@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+[pci]
+vendor_id = 0x1e52
+device_id = 0x401e
+[guest]
+initialize = "initialize.sh"

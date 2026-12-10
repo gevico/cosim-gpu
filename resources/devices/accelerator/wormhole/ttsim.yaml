@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+recipe:
+  simulator: ttsim
+  kind: ttsim-wormhole
+  model: ttsim-model.toml
+  ready_log: "TTSim: launching bundled QEMU"
+  runtime:
+    command: |
+      {{ [entry, "--model-config", config, "--vfio-socket", socket] | tojson }}
+  defaults:
+    memory_regions: []
+  requirements:
+    memory_map: false
+    regions: {}
+  parameters: {}
+templates:
+  wormhole:
+    recipe: accelerator/wormhole/ttsim

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+imports:
+  - vhosts/qemu.yaml
+  - devices/accelerator/wormhole/ttsim.yaml
+templates:
+  ubuntu-wormhole:
+    vhost:
+      use: vhost-x86
+      image: ubuntu/24.04/x86_64/tt-kmd/2.13.1-pre
+      root_bus: virtio
+      memory: 3G
+      cpus: 2
+    devices:
+      - use: wormhole
+machines:
+  - {id: m0, use: ubuntu-wormhole}
