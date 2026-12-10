@@ -24,6 +24,7 @@ PACKER_VERSION = "1.16.1"
 ANSIBLE_CORE_VERSION = "2.18.6"
 IMAGE_TOOL_DIR = Path("build/tools/images")
 PACKER_ROOT = Path("resources/images/packer")
+RESULT_FETCH_PLAYBOOK = Path("resources/images/ansible/fetch-results.yml")
 ANSIBLE_REQUIREMENTS = Path("resources/images/requirements.txt")
 
 
@@ -190,6 +191,7 @@ def packer_variables(
     fetched: Path,
     ansible_temp: Path,
     *,
+    result_fetch_playbook: Path,
     ssh_private_key_file: Path,
     ssh_public_key: str,
     base_image: str | None = None,
@@ -212,6 +214,7 @@ def packer_variables(
         "machine_type": recipe.machine_type,
         "cpu_model": recipe.cpu_model,
         "ansible_playbook": str(recipe.playbook_file),
+        "result_fetch_playbook": str(result_fetch_playbook),
         "ansible_command": str(ansible),
         "ansible_tmp_dir": str(ansible_temp),
         "ansible_variables": ansible_variables(recipe, fetched),
@@ -243,26 +246,34 @@ def validate_ansible(
     workspace: Path,
     recipe: ImageRecipe,
     ansible: Path,
+    *,
+    result_fetch_playbook: Path | None = None,
 ) -> None:
     output_directory = workspace / "build/images/.ansible-syntax"
     output_directory.mkdir(parents=True, exist_ok=True)
     variables = json.dumps(ansible_variables(recipe, output_directory))
-    run_logged(
-        [
-            str(ansible),
-            "--syntax-check",
-            "--inventory",
-            "default,",
-            "--connection",
-            "local",
-            "--extra-vars",
-            variables,
-            str(recipe.playbook_file),
-        ],
-        workspace,
-        tool_environment(workspace),
-        workspace / "build/logs/ansible-syntax.log",
+    fetch_playbook = (
+        result_fetch_playbook
+        if result_fetch_playbook is not None
+        else workspace / RESULT_FETCH_PLAYBOOK
     )
+    for playbook in (recipe.playbook_file, fetch_playbook):
+        run_logged(
+            [
+                str(ansible),
+                "--syntax-check",
+                "--inventory",
+                "default,",
+                "--connection",
+                "local",
+                "--extra-vars",
+                variables,
+                str(playbook),
+            ],
+            workspace,
+            tool_environment(workspace),
+            workspace / "build/logs/ansible-syntax.log",
+        )
 
 
 def ensure_packer(workspace: Path) -> Path:

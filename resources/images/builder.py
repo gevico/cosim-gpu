@@ -28,6 +28,7 @@ from .identity import (
     missing_recipe_files,
     reusable_input_issues,
     stage_recipe,
+    stage_result_fetch_playbook,
 )
 from .process import run_logged
 from .recipe import ImageRecipe, load_recipe
@@ -156,6 +157,11 @@ def validate_recipe(
 ) -> None:
     root = workspace.resolve()
     recipe = load_recipe(root, identifier)
+    missing = missing_recipe_files(root, recipe)
+    if missing:
+        raise ImageError(
+            "image recipe files are unavailable: " + "; ".join(missing)
+        )
     if syntax_only:
         packer, ansible = _ensure_toolchain(root)
         run_logged(
@@ -167,11 +173,6 @@ def validate_recipe(
         validate_ansible(root, recipe, ansible)
         print(f"Recipe is valid: {recipe.identifier}")
         return
-    missing = missing_recipe_files(root, recipe)
-    if missing:
-        raise ImageError(
-            "image recipe files are unavailable: " + "; ".join(missing)
-        )
     packer, ansible = _ensure_toolchain(root)
     tools, missing_tools = inspect_toolchain(
         root,
@@ -186,7 +187,10 @@ def validate_recipe(
     validate_stage = root / "build/images/.validate"
     variable_file = root / "build/images/.validate.pkrvars.json"
     variable_file.parent.mkdir(parents=True, exist_ok=True)
-    staged_recipe = stage_recipe(root, recipe, validate_stage / "recipe")
+    staged_recipe = stage_recipe(
+        root, recipe, validate_stage / "recipe", require_inputs=False
+    )
+    staged_fetch = stage_result_fetch_playbook(root, validate_stage / "recipe")
     environment = packer_environment(root, tools.qemu_img, validate_stage)
     key_directory, private_key, public_key = create_temporary_ssh_keypair(root)
     try:
@@ -197,6 +201,7 @@ def validate_recipe(
             ansible,
             validate_stage / "fetched",
             validate_stage / "ansible-tmp",
+            result_fetch_playbook=staged_fetch,
             ssh_private_key_file=private_key,
             ssh_public_key=public_key,
         )
@@ -226,7 +231,9 @@ def validate_recipe(
             environment,
             root / "build/logs/packer-validate.log",
         )
-        validate_ansible(root, staged_recipe, ansible)
+        validate_ansible(
+            root, staged_recipe, ansible, result_fetch_playbook=staged_fetch
+        )
     finally:
         variable_file.unlink(missing_ok=True)
         shutil.rmtree(key_directory, ignore_errors=True)
@@ -282,6 +289,7 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
         logs = stage / "logs"
         logs.mkdir()
         staged_recipe = stage_recipe(root, recipe, stage / "recipe")
+        staged_fetch = stage_result_fetch_playbook(root, stage / "recipe")
         base_image = ensure_base_image(root, recipe)
         environment = packer_environment(root, tools.qemu_img, stage)
         key_directory, private_key, public_key = create_temporary_ssh_keypair(
@@ -295,6 +303,7 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
                 ansible,
                 fetched,
                 ansible_temp,
+                result_fetch_playbook=staged_fetch,
                 ssh_private_key_file=private_key,
                 ssh_public_key=public_key,
                 base_image=base_image,

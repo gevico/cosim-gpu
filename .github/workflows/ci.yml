@@ -27,6 +27,7 @@ jobs:
         with:
           just-version: ${{ env.JUST_VERSION }}
       - uses: actions/setup-python@v6
+        id: python
         with:
           python-version: '3.12'
       - name: Install check tools
@@ -57,6 +58,13 @@ jobs:
         run: just check-shell
       - name: Verify cosim modprobe parameters
         run: just check-modprobe-params
+      - name: Cache image syntax validation tools
+        uses: actions/cache@v4
+        with:
+          path: build/tools/images
+          key: image-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('resources/images/requirements.txt', 'resources/images/toolchain.py') }}
+      - name: Check Packer and Ansible syntax for all image recipes
+        run: just check-image-syntax
 
   build-qemu:
     name: Build QEMU (x86_64)

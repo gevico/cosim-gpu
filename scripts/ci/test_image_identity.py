@@ -8,48 +8,77 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from resources.images.errors import ImageError
 from resources.images.fingerprint import sha256_file
 from resources.images.identity import (
     _input_candidates,
     input_fingerprint,
+    missing_recipe_files,
     recipe_source_files,
     reusable_input_issues,
     stage_recipe,
+    stage_result_fetch_playbook,
 )
-from resources.images.recipe import load_recipe
+from resources.images.recipe import list_recipes, load_recipe
 from resources.images.toolchain import (
     ANSIBLE_CORE_VERSION, PACKER_VERSION, Toolchain,
 )
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
-RECIPE_ID = "ubuntu/24.04/x86_64/rocm/7.0"
+
+
+def _copy_recipe_inputs(
+    workspace: Path, recipe_id: str, *, include_candidates: bool = False
+) -> Path:
+    source_recipe = load_recipe(WORKSPACE, recipe_id)
+    target = workspace / "resources/images/recipes" / recipe_id
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source_recipe.directory, target)
+    for path in source_recipe.provision_files.values():
+        relative = path.relative_to(WORKSPACE)
+        destination = workspace / relative
+        if destination.exists():
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file():
+            shutil.copyfile(path, destination)
+        elif include_candidates:
+            destination.write_bytes(b"fixture firmware")
+    if include_candidates:
+        recipe = load_recipe(workspace, recipe_id)
+        for _, path in _input_candidates(workspace, recipe):
+            if path.exists():
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            source = WORKSPACE / path.relative_to(workspace)
+            if source.is_file():
+                shutil.copyfile(source, path)
+            else:
+                path.write_bytes(b"fixture firmware")
+    return target
+
+
+def _discover_recipe(distribution: str | None = None) -> str:
+    for identifier in list_recipes(WORKSPACE):
+        recipe = load_recipe(WORKSPACE, identifier)
+        if distribution is None or recipe.distribution == distribution:
+            return identifier
+    raise AssertionError(f"no image recipe found for {distribution!r}")
 
 
 class ReusableImageInputTests(unittest.TestCase):
     def test_cmodel_commits_and_ci_runs_preserve_the_image_key(self):
-        source_recipe = load_recipe(WORKSPACE, RECIPE_ID)
+        recipe_id = _discover_recipe()
         with tempfile.TemporaryDirectory() as name:
             workspace = Path(name)
-            target = workspace / "resources/images/recipes" / RECIPE_ID
-            target.parent.mkdir(parents=True)
-            shutil.copytree(source_recipe.directory, target)
             shutil.copytree(WORKSPACE / "resources/images/packer",
                             workspace / "resources/images/packer")
+            _copy_recipe_inputs(workspace, recipe_id, include_candidates=True)
             subprocess.run(
                 ["git", "init", "--quiet"], cwd=workspace, check=True
             )
-            recipe = load_recipe(workspace, RECIPE_ID)
-            for _, path in _input_candidates(workspace, recipe):
-                if path.exists():
-                    continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                source = WORKSPACE / path.relative_to(workspace)
-                if source.is_file():
-                    shutil.copyfile(source, path)
-                else:
-                    # Firmware bytes are fixtures for the input-key contract.
-                    path.write_bytes(b"fixture firmware")
+            recipe = load_recipe(workspace, recipe_id)
             cmodel = workspace / "third_party/gem5/src/gpu-compute/model.cc"
             cmodel.parent.mkdir(parents=True)
             cmodel.write_text("model version 1\n")
@@ -62,7 +91,7 @@ class ReusableImageInputTests(unittest.TestCase):
                 ["git", "rev-parse", "HEAD"], cwd=workspace, text=True
             ).strip()
             tools = Toolchain(
-                workspace / "qemu", "x86_64", workspace / "qemu-img",
+                workspace / "qemu", recipe.architecture, workspace / "qemu-img",
                 "fixture QEMU", "0" * 64, "fixture qemu-img", "1" * 64,
             )
             with patch.dict(os.environ, {
@@ -95,13 +124,11 @@ class ReusableImageInputTests(unittest.TestCase):
             )
 
     def test_recipe_sources_exclude_deleted_worktree_files(self):
-        source_recipe = load_recipe(WORKSPACE, RECIPE_ID)
+        recipe_id = _discover_recipe()
         with tempfile.TemporaryDirectory() as name:
             workspace = Path(name)
-            relative_recipe = Path("resources/images/recipes") / RECIPE_ID
-            recipe_directory = workspace / relative_recipe
-            recipe_directory.parent.mkdir(parents=True)
-            shutil.copytree(source_recipe.directory, recipe_directory)
+            relative_recipe = Path("resources/images/recipes") / recipe_id
+            recipe_directory = _copy_recipe_inputs(workspace, recipe_id)
             deleted = recipe_directory / "deleted-input.txt"
             deleted.write_text("tracked then deleted\n", encoding="utf-8")
             subprocess.run(
@@ -113,7 +140,7 @@ class ReusableImageInputTests(unittest.TestCase):
                 check=True,
             )
             deleted.unlink()
-            recipe = load_recipe(workspace, RECIPE_ID)
+            recipe = load_recipe(workspace, recipe_id)
 
             sources = recipe_source_files(workspace, recipe)
 
@@ -124,14 +151,12 @@ class ReusableImageInputTests(unittest.TestCase):
                     path.is_file(), f"missing recipe source: {path}"
                 )
 
-    def test_staging_contains_declared_local_inputs_without_git_tracking(self):
-        source_recipe = load_recipe(WORKSPACE, RECIPE_ID)
+    def test_staging_snapshots_local_and_external_inputs_for_builds(self):
+        recipe_id = _discover_recipe("ubuntu")
         with tempfile.TemporaryDirectory() as name:
             workspace = Path(name)
-            relative_recipe = Path("resources/images/recipes") / RECIPE_ID
-            recipe_directory = workspace / relative_recipe
-            recipe_directory.parent.mkdir(parents=True)
-            shutil.copytree(source_recipe.directory, recipe_directory)
+            relative_recipe = Path("resources/images/recipes") / recipe_id
+            recipe_directory = _copy_recipe_inputs(workspace, recipe_id)
             (recipe_directory / ".gitignore").write_text(
                 "ignored-input.txt\n", encoding="utf-8"
             )
@@ -161,7 +186,7 @@ class ReusableImageInputTests(unittest.TestCase):
                     + '"\nexternal_input = "resources/shared-input.txt"',
                 )
             )
-            recipe = load_recipe(workspace, RECIPE_ID)
+            recipe = load_recipe(workspace, recipe_id)
             paths = {
                 relative
                 for relative, _ in recipe_source_files(workspace, recipe)
@@ -174,24 +199,174 @@ class ReusableImageInputTests(unittest.TestCase):
                 .as_posix(),
                 paths,
             )
-            staged = stage_recipe(
-                workspace, recipe, workspace / "build/staging"
+            staging = workspace / "build/staging"
+            staged = stage_recipe(workspace, recipe, staging)
+
+            self.assertTrue((staged.directory / "local-input.txt").is_file())
+            self.assertFalse((staged.directory / "ignored-input.txt").exists())
+            self.assertTrue(staged.playbook_file.is_file())
+            staged_external = staged.provision_files["external_input"]
+            self.assertTrue(staged_external.is_relative_to(staging.resolve()))
+            self.assertEqual(
+                staged_external.relative_to(staging.resolve()).as_posix(),
+                "resources/shared-input.txt",
+            )
+            self.assertEqual(
+                staged_external.read_text(encoding="utf-8"),
+                "external input\n",
+            )
+            staged_task = staged.provision_files["serial_console"]
+            self.assertTrue(staged_task.is_relative_to(staging.resolve()))
+            original_task = staged_task.read_text(encoding="utf-8")
+
+            # Workspace edits after staging must not mutate the snapshot.
+            external.write_text("mutated after staging\n", encoding="utf-8")
+            recipe.provision_files["serial_console"].write_text(
+                "# mutated shared task\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                staged_external.read_text(encoding="utf-8"),
+                "external input\n",
+            )
+            self.assertEqual(
+                staged_task.read_text(encoding="utf-8"),
+                original_task,
             )
 
+    def test_staging_rejects_escapes_and_allows_unbuilt_qemu_validation(self):
+        recipe_id = _discover_recipe("openruyi")
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            workspace = root / "workspace"
+            outside = root / "outside.yml"
+            outside.write_text("- name: escaped\n", encoding="utf-8")
+            shutil.copytree(
+                WORKSPACE / "resources/images/packer",
+                workspace / "resources/images/packer",
+            )
+            recipe_directory = _copy_recipe_inputs(workspace, recipe_id)
+            shutil.rmtree(workspace / "build/qemu", ignore_errors=True)
+            recipe = load_recipe(workspace, recipe_id)
+            staging = workspace / "build/staging"
+            self.assertFalse(
+                recipe.provision_files["efi_firmware_code"].exists()
+            )
+
+            # Unbuilt QEMU firmware files block strict build staging, while
+            # validation staging still snapshots every existing shared task.
+            with self.assertRaisesRegex(ImageError, "missing image input"):
+                stage_recipe(workspace, recipe, staging)
+            staged = stage_recipe(
+                workspace, recipe, staging, require_inputs=False
+            )
             self.assertTrue(
-                (staged.directory / "local-input.txt").is_file()
+                staged.provision_files["serial_console"].is_relative_to(
+                    staging.resolve()
+                )
             )
             self.assertFalse(
-                (staged.directory / "ignored-input.txt").exists()
+                staged.provision_files["efi_firmware_code"].is_file()
             )
-            self.assertTrue(staged.playbook_file.is_file())
+
+            # A symlink escaping the workspace must fail both checks.
+            escaped = workspace / "resources/images/tasks/escaped.yml"
+            escaped.symlink_to(outside)
+            declaration = recipe_directory / "recipe.toml"
+            declaration.write_text(
+                declaration.read_text().replace(
+                    "[provision.files]",
+                    '[provision.files]\nescaped = '
+                    '"resources/images/tasks/escaped.yml"',
+                )
+            )
+            escaped_recipe = load_recipe(workspace, recipe_id)
+            self.assertTrue(
+                any(
+                    "escapes workspace" in item
+                    for item in missing_recipe_files(workspace, escaped_recipe)
+                )
+            )
+            with self.assertRaisesRegex(ImageError, "escapes workspace"):
+                stage_recipe(
+                    workspace, escaped_recipe, staging, require_inputs=False
+                )
+
+    def test_shared_task_changes_invalidate_only_consuming_recipes(self):
+        recipes_by_distro = {
+            distro: _discover_recipe(distro)
+            for distro in ("ubuntu", "openruyi")
+        }
+        with tempfile.TemporaryDirectory() as name:
+            workspace = Path(name)
+            shutil.copytree(
+                WORKSPACE / "resources/images/packer",
+                workspace / "resources/images/packer",
+            )
+            loaded = {}
+            tools = {}
+            for distro, recipe_id in recipes_by_distro.items():
+                _copy_recipe_inputs(
+                    workspace, recipe_id, include_candidates=True
+                )
+                recipe = load_recipe(workspace, recipe_id)
+                loaded[distro] = recipe
+                tools[distro] = Toolchain(
+                    workspace / f"qemu-{recipe.architecture}",
+                    recipe.architecture,
+                    workspace / "qemu-img",
+                    "fixture QEMU",
+                    "0" * 64,
+                    "fixture qemu-img",
+                    "1" * 64,
+                )
+            staged_fetch = stage_result_fetch_playbook(
+                workspace, workspace / "build/fetch-stage"
+            )
+            original_fetch = staged_fetch.read_text(encoding="utf-8")
+
+            for relative, affected in (
+                ("resources/images/tasks/disable-periodic-apt.yml", {"ubuntu"}),
+                (
+                    "resources/images/tasks/serial-console.yml",
+                    {"ubuntu", "openruyi"},
+                ),
+                (
+                    "resources/images/ansible/fetch-results.yml",
+                    {"ubuntu", "openruyi"},
+                ),
+            ):
+                before = {
+                    distro: input_fingerprint(
+                        workspace, loaded[distro], tools[distro]
+                    )
+                    for distro in loaded
+                }
+                with (workspace / relative).open("a", encoding="utf-8") as out:
+                    out.write(f"\n# touch {relative}\n")
+                for distro, recipe in loaded.items():
+                    after = input_fingerprint(workspace, recipe, tools[distro])
+                    issues = reusable_input_issues(
+                        workspace, recipe, before[distro]["inputs"]
+                    )
+                    if distro in affected:
+                        self.assertNotEqual(
+                            before[distro]["input_key"], after["input_key"]
+                        )
+                        self.assertEqual(
+                            issues, [f"image input changed: {relative}"]
+                        )
+                    else:
+                        self.assertEqual(
+                            before[distro]["input_key"], after["input_key"]
+                        )
+                        self.assertEqual(issues, [])
+
             self.assertEqual(
-                staged.provision_files["external_input"],
-                recipe.provision_files["external_input"],
+                staged_fetch.read_text(encoding="utf-8"), original_fetch
             )
 
     def test_removed_recipe_file_invalidates_a_previous_bundle(self):
-        recipe = load_recipe(WORKSPACE, RECIPE_ID)
+        recipe = load_recipe(WORKSPACE, _discover_recipe("ubuntu"))
         files = {}
         for _, path in _input_candidates(WORKSPACE, recipe):
             resolved = path.resolve()

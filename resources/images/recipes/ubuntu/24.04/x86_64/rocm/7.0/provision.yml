@@ -12,35 +12,7 @@
         fail_msg: "This recipe requires Ubuntu 24.04."
 
     - name: Disable periodic APT actions in the test image
-      ansible.builtin.copy:
-        dest: /etc/apt/apt.conf.d/99cosim-no-periodic-updates
-        owner: root
-        group: root
-        mode: "0644"
-        content: |
-          APT::Periodic::Enable "0";
-
-    - name: Disable and stop automatic update timers
-      ansible.builtin.systemd_service:
-        name: "{{ item }}"
-        enabled: false
-        masked: true
-        state: stopped
-      loop:
-        - apt-daily.timer
-        - apt-daily-upgrade.timer
-
-    - name: Block new automatic updates and wait for existing updates to finish
-      ansible.builtin.systemd_service:
-        name: "{{ item }}"
-        masked: true
-      register: periodic_apt
-      until: periodic_apt.status.ActiveState in ['inactive', 'failed']
-      retries: 180
-      delay: 5
-      loop:
-        - apt-daily.service
-        - apt-daily-upgrade.service
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.disable_periodic_apt }}"
 
     - name: Create the cosim build user
       ansible.builtin.user:
@@ -183,25 +155,8 @@
         state: present
         name: rocm
 
-    - name: Create the serial getty override directory
-      ansible.builtin.file:
-        path: /etc/systemd/system/serial-getty@ttyS0.service.d
-        state: directory
-        owner: root
-        group: root
-        mode: "0755"
-
-    - name: Install recipe files
-      ansible.builtin.copy:
-        src: "{{ item.source }}"
-        dest: "{{ item.destination }}"
-        owner: root
-        group: root
-        mode: "{{ item.mode }}"
-      loop:
-        - source: "{{ cosim_provision_files.serial_getty }}"
-          destination: /etc/systemd/system/serial-getty@ttyS0.service.d/override.conf
-          mode: "0644"
+    - name: Configure root autologin on the serial console
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.serial_console }}"
 
     - name: Configure ROCm runtime environment for all shells
       ansible.builtin.copy:
@@ -227,13 +182,10 @@
       changed_when: false
 
     - name: Defer amdgpu loading until device initialization
-      ansible.builtin.copy:
-        dest: /etc/modprobe.d/99-cosim-blacklist-amdgpu.conf
-        owner: root
-        group: root
-        mode: "0644"
-        content: |
-          blacklist amdgpu
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.defer_drivers }}"
+      vars:
+        cosim_deferred_drivers:
+          - amdgpu
 
     - name: Create firmware directory
       ansible.builtin.file:
@@ -347,10 +299,3 @@
       ansible.builtin.shell:
         cmd: apt-get clean && rm -rf /root/.cache/pip && fstrim -av
       changed_when: true
-
-    - name: Fetch declared result files from the vHost
-      ansible.builtin.fetch:
-        src: "{{ item.guest_path }}"
-        dest: "{{ cosim_result_directory }}/{{ item.name }}"
-        flat: true
-      loop: "{{ cosim_result_files }}"

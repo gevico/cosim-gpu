@@ -18,6 +18,7 @@ from resources.execution import (
     topology_files,
 )
 from resources.images.recipe import load_recipe
+from resources.images.toolchain import RESULT_FETCH_PLAYBOOK
 from resources.regression import list_regressions, load_regression
 from resources.simulators.recipe import load_recipe as simulator_recipe
 
@@ -36,12 +37,15 @@ def producer_name(simulator: str) -> str:
     return f"Build simulator ({simulator})"
 
 
-def catalog(workspace: Path = ROOT) -> dict:
+def catalog(workspace: Path = ROOT, launcher: Path | None = None) -> dict:
     result = {}
     for name in list_regressions(workspace):
         profile = load_regression(workspace, name)
         topology = inspect(
-            profile.machine, workspace, overlays=profile.overlays
+            profile.machine,
+            workspace,
+            launcher=launcher,
+            overlays=profile.overlays,
         )
         plan = dependencies(topology)
         inputs = [
@@ -51,7 +55,13 @@ def catalog(workspace: Path = ROOT) -> dict:
         ]
         for identifier in plan["images"]:
             recipe = load_recipe(workspace, identifier)
-            inputs.extend((recipe.directory, *recipe.provision_files.values()))
+            inputs.extend(
+                (
+                    recipe.directory,
+                    workspace / RESULT_FETCH_PLAYBOOK,
+                    *recipe.provision_files.values(),
+                )
+            )
         builds = {}
         for simulator_name in plan["simulators"]:
             simulator = simulator_recipe(workspace, simulator_name)

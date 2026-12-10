@@ -12,6 +12,7 @@ from .recipe import ImageRecipe
 from .toolchain import (
     ANSIBLE_REQUIREMENTS,
     PACKER_ROOT,
+    RESULT_FETCH_PLAYBOOK,
     ANSIBLE_CORE_VERSION,
     PACKER_VERSION,
     Toolchain,
@@ -137,6 +138,7 @@ def _input_candidates(
     ]
     candidates.extend([
         ("resources/images/requirements.txt", workspace / ANSIBLE_REQUIREMENTS),
+        (RESULT_FETCH_PLAYBOOK.as_posix(), workspace / RESULT_FETCH_PLAYBOOK),
         *((name, workspace / name) for _, name in _IMAGE_MODULES),
         *recipe_source_files(workspace, recipe),
         *recipe.provision_files.items(),
@@ -147,6 +149,7 @@ def _input_candidates(
 def missing_inputs(workspace: Path, recipe: ImageRecipe) -> list[str]:
     sources: list[tuple[str, Path]] = [
         ("Packer templates", workspace / PACKER_ROOT),
+        ("result fetch playbook", workspace / RESULT_FETCH_PLAYBOOK),
         ("Ansible requirements", workspace / ANSIBLE_REQUIREMENTS),
         *((label, workspace / name) for label, name in _IMAGE_MODULES),
         ("recipe playbook", recipe.playbook_file),
@@ -170,14 +173,29 @@ def missing_inputs(workspace: Path, recipe: ImageRecipe) -> list[str]:
 
 
 def missing_recipe_files(workspace: Path, recipe: ImageRecipe) -> list[str]:
-    paths = [
+    workspace = workspace.resolve()
+    qemu_build = (workspace / "build/qemu").resolve()
+    required = [
         workspace / PACKER_ROOT / "qemu.pkr.hcl",
+        workspace / RESULT_FETCH_PLAYBOOK,
         workspace / ANSIBLE_REQUIREMENTS,
         recipe.recipe_file,
         recipe.playbook_file,
         *(workspace / name for _, name in _IMAGE_MODULES),
     ]
-    return [str(path) for path in paths if not path.is_file()]
+    missing = []
+    for path in required:
+        if not path.is_file():
+            missing.append(str(path))
+        elif not path.resolve().is_relative_to(workspace):
+            missing.append(f"input escapes workspace: {path}")
+    for path in recipe.provision_files.values():
+        resolved = path.resolve()
+        if not resolved.is_relative_to(workspace):
+            missing.append(f"input escapes workspace: {path}")
+        elif not resolved.is_file() and not resolved.is_relative_to(qemu_build):
+            missing.append(str(path))
+    return missing
 
 
 def recipe_source_files(
@@ -186,14 +204,17 @@ def recipe_source_files(
 ) -> list[tuple[str, Path]]:
     # Provisioning inputs are explicit; regression profiles and guest test setup
     # are runtime dependencies and must not invalidate a built image.
+    workspace = workspace.resolve()
+    recipe_directory = recipe.directory.resolve()
     paths = {recipe.recipe_file, recipe.playbook_file}
     paths.update(
         path
         for path in recipe.provision_files.values()
-        if path.resolve().is_relative_to(recipe.directory.resolve())
+        if path.resolve().is_relative_to(recipe_directory)
     )
     return [
-        (path.relative_to(workspace).as_posix(), path) for path in sorted(paths)
+        (path.resolve().relative_to(workspace).as_posix(), path)
+        for path in sorted(paths)
     ]
 
 
@@ -201,31 +222,71 @@ def stage_recipe(
     workspace: Path,
     recipe: ImageRecipe,
     destination: Path,
+    *,
+    require_inputs: bool = True,
 ) -> ImageRecipe:
     workspace = workspace.resolve()
-    recipe_root = recipe.directory.relative_to(workspace)
-    staged_directory = destination / recipe.identifier
-    shutil.rmtree(staged_directory, ignore_errors=True)
+    recipe_directory = recipe.directory.resolve()
+    recipe_root = recipe_directory.relative_to(workspace)
+    destination = destination.resolve()
+    if destination == workspace or workspace.is_relative_to(destination):
+        raise ImageError(f"unsafe staging destination: {destination}")
+    shutil.rmtree(destination, ignore_errors=True)
+    staged_directory = destination / recipe_root
     staged_directory.mkdir(parents=True)
-    for name, source in recipe_source_files(workspace, recipe):
-        relative = Path(name).relative_to(recipe_root)
-        target = staged_directory / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+    staged_files: dict[Path, Path] = {}
 
-    def staged_path(path: Path) -> Path:
+    def copy_input(label: str, path: Path, *, required: bool) -> Path:
         resolved = path.resolve()
-        if resolved.is_relative_to(recipe.directory):
-            return staged_directory / resolved.relative_to(recipe.directory)
-        return path
+        if not resolved.is_relative_to(workspace):
+            raise ImageError(
+                f"image input escapes workspace ({label}): {path}"
+            )
+        if not resolved.is_file():
+            if required:
+                raise ImageError(f"missing image input ({label}): {path}")
+            return path
+        if resolved not in staged_files:
+            target = destination / resolved.relative_to(workspace)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(resolved, target)
+            staged_files[resolved] = target.resolve()
+        return staged_files[resolved]
+
+    staged_recipe_file = copy_input(
+        "recipe metadata", recipe.recipe_file, required=True
+    )
+    staged_playbook_file = copy_input(
+        "recipe playbook", recipe.playbook_file, required=True
+    )
+    staged_provision_files = {
+        name: copy_input(name, path, required=require_inputs)
+        for name, path in recipe.provision_files.items()
+    }
 
     return replace(
         recipe,
         directory=staged_directory.resolve(),
-        recipe_file=staged_path(recipe.recipe_file),
-        playbook_file=staged_path(recipe.playbook_file),
-        provision_files={
-            name: staged_path(path)
-            for name, path in recipe.provision_files.items()
-        },
+        recipe_file=staged_recipe_file,
+        playbook_file=staged_playbook_file,
+        provision_files=staged_provision_files,
     )
+
+
+def stage_result_fetch_playbook(workspace: Path, destination: Path) -> Path:
+    workspace = workspace.resolve()
+    destination = destination.resolve()
+    source = (workspace / RESULT_FETCH_PLAYBOOK).resolve()
+    if not source.is_relative_to(workspace):
+        raise ImageError(
+            f"result fetch playbook escapes workspace: {RESULT_FETCH_PLAYBOOK}"
+        )
+    if not source.is_file():
+        raise ImageError(
+            "missing result fetch playbook: "
+            f"{workspace / RESULT_FETCH_PLAYBOOK}"
+        )
+    target = destination / source.relative_to(workspace)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    return target.resolve()

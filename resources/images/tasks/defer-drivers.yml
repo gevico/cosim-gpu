@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+- name: Validate deferred kernel driver list
+  ansible.builtin.assert:
+    that:
+      - cosim_deferred_drivers is defined
+      - cosim_deferred_drivers is iterable
+      - cosim_deferred_drivers is not string
+      - cosim_deferred_drivers is not mapping
+      - cosim_deferred_drivers | length > 0
+    fail_msg: >-
+      cosim_deferred_drivers must be a non-empty list of kernel module names.
+
+- name: Validate each deferred kernel driver name
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match('^[A-Za-z0-9_-]+$')
+    fail_msg: "Invalid deferred kernel driver name: {{ item }}"
+  loop: "{{ cosim_deferred_drivers }}"
+
+- name: Ensure the modprobe configuration directory exists
+  ansible.builtin.file:
+    path: /etc/modprobe.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Defer kernel driver loading until device initialization
+  ansible.builtin.copy:
+    dest: "/etc/modprobe.d/99-cosim-blacklist-{{ item }}.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      blacklist {{ item }}
+  loop: "{{ cosim_deferred_drivers }}"

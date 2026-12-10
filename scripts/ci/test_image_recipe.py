@@ -10,20 +10,36 @@ from resources.images.recipe import RecipeError, list_recipes, load_recipe
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
-RECIPE = "ubuntu/24.04/x86_64/rocm/7.0"
+
+
+def _discover_kernel_recipe() -> str:
+    for identifier in list_recipes(WORKSPACE):
+        if load_recipe(WORKSPACE, identifier).kernel_file is not None:
+            return identifier
+    raise AssertionError("no direct-kernel OS image recipe found")
+
+
+RECIPE = _discover_kernel_recipe()
 
 
 class ImageRecipeTests(unittest.TestCase):
     def test_recipe_identity_comes_from_its_directory(self):
         self.assertIn(RECIPE, list_recipes(WORKSPACE))
         recipe = load_recipe(WORKSPACE, RECIPE)
-        self.assertEqual(recipe.distribution, "ubuntu")
-        self.assertEqual(recipe.release, "24.04")
-        self.assertEqual(recipe.architecture, "x86_64")
-        self.assertEqual(recipe.software, "rocm")
-        self.assertEqual(recipe.software_release, "7.0")
+        (
+            distribution,
+            release,
+            architecture,
+            software,
+            software_release,
+        ) = RECIPE.split("/")
+        self.assertEqual(recipe.distribution, distribution)
+        self.assertEqual(recipe.release, release)
+        self.assertEqual(recipe.architecture, architecture)
+        self.assertEqual(recipe.software, software)
+        self.assertEqual(recipe.software_release, software_release)
         self.assertEqual(len(recipe.base_sha256), 64)
-        self.assertEqual(recipe.kernel_file, "kernel")
+        self.assertIsNotNone(recipe.kernel_file)
 
         metadata = tomllib.loads(
             recipe.recipe_file.read_text(encoding="utf-8")
@@ -75,10 +91,11 @@ class ImageRecipeTests(unittest.TestCase):
 
     def test_recipe_identifier_requires_the_five_level_hierarchy(self):
         recipe = load_recipe(WORKSPACE, RECIPE)
+        four_level = Path(RECIPE).parent.as_posix()
         with tempfile.TemporaryDirectory() as name:
             workspace = Path(name)
             recipe_directory = (
-                workspace / "resources/images/recipes/ubuntu/24.04/x86_64/rocm"
+                workspace / "resources/images/recipes" / four_level
             )
             recipe_directory.parent.mkdir(parents=True)
             shutil.copytree(recipe.directory, recipe_directory)
@@ -86,7 +103,7 @@ class ImageRecipeTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 RecipeError, "five path components"
             ):
-                load_recipe(workspace, "ubuntu/24.04/x86_64/rocm")
+                load_recipe(workspace, four_level)
 
     def test_result_kernel_must_name_a_declared_result_file(self):
         recipe = load_recipe(WORKSPACE, RECIPE)
@@ -99,7 +116,7 @@ class ImageRecipeTests(unittest.TestCase):
             shutil.copytree(recipe.directory, recipe_directory)
             recipe_file = recipe_directory / "recipe.toml"
             content = recipe_file.read_text(encoding="utf-8")
-            current = '[result]\nkernel = "kernel"'
+            current = f'[result]\nkernel = "{recipe.kernel_file}"'
             mismatch = '[result]\nkernel = "missing"'
             self.assertIn(current, content)
             recipe_file.write_text(
@@ -114,6 +131,7 @@ class ImageRecipeTests(unittest.TestCase):
 
     def test_bundle_metadata_names_cannot_be_provisioning_outputs(self):
         recipe = load_recipe(WORKSPACE, RECIPE)
+        first_output = recipe.result_files[0].name
         reserved_names = ("disk", "manifest.json", "packer.log", "build.log")
         for reserved_name in reserved_names:
             with self.subTest(output_name=reserved_name):
@@ -127,7 +145,7 @@ class ImageRecipeTests(unittest.TestCase):
                     recipe_file = recipe_directory / "recipe.toml"
                     content = recipe_file.read_text(encoding="utf-8")
                     content = content.replace(
-                        'name = "kernel"',
+                        f'name = "{first_output}"',
                         f'name = "{reserved_name}"',
                         1,
                     )

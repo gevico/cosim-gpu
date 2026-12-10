@@ -17,12 +17,22 @@ from resources.images.bundle import (
 from resources.images.errors import ImageError
 from resources.images.fingerprint import digest_json, sha256_file
 from resources.images.identity import input_fingerprint
-from resources.images.recipe import ResultFile, load_recipe
+from resources.images.recipe import ResultFile, list_recipes, load_recipe
 from resources.images.toolchain import Toolchain, qemu_img_binary
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
-RECIPE_ID = "ubuntu/24.04/x86_64/rocm/7.0"
+
+
+def _discover_x86_kernel_recipe() -> str:
+    for identifier in list_recipes(WORKSPACE):
+        recipe = load_recipe(WORKSPACE, identifier)
+        if recipe.architecture == "x86_64" and recipe.kernel_file is not None:
+            return identifier
+    raise AssertionError("no x86_64 direct-kernel OS image recipe found")
+
+
+RECIPE_ID = _discover_x86_kernel_recipe()
 
 
 class ImageBundleVerificationStampTests(unittest.TestCase):
@@ -81,7 +91,7 @@ class RuntimeImageInspectionTests(unittest.TestCase):
         self.bundle.mkdir(parents=True)
         for name in ["disk", *(item.name for item in self.recipe.result_files)]:
             (self.bundle / name).write_bytes(b"original image")
-        shutil.copyfile("/bin/true", self.bundle / "kernel")
+        shutil.copyfile("/bin/true", self.bundle / self.recipe.kernel_file)
         qemu_img = self.workspace / "build/qemu/qemu-img"
         qemu_img.parent.mkdir(parents=True)
         qemu_img.write_text(
@@ -187,12 +197,13 @@ class RuntimeImageInspectionTests(unittest.TestCase):
         self.assertEqual(state["input_key"], self.manifest["input_key"])
 
     def test_changed_output_contract_keeps_the_original_bundle_runnable(self):
+        kernel = self.recipe.kernel_file
         metadata = self.recipe.recipe_file
         metadata.write_text(
             metadata.read_text()
             .replace('disk_format = "qcow2"', 'disk_format = "raw"')
-            .replace('kernel = "kernel"', 'kernel = "new-kernel"')
-            .replace('name = "kernel"', 'name = "new-kernel"')
+            .replace(f'kernel = "{kernel}"', 'kernel = "new-kernel"')
+            .replace(f'name = "{kernel}"', 'name = "new-kernel"')
             + '\n[[result.files]]\nname = "new-evidence"\n'
             'guest_path = "/new-evidence"\n'
         )
@@ -201,7 +212,7 @@ class RuntimeImageInspectionTests(unittest.TestCase):
 
         self.assertEqual(state["status"], "ready")
         self.assertEqual(state["disk_format"], "qcow2")
-        self.assertEqual(state["kernel"], str(self.bundle / "kernel"))
+        self.assertEqual(state["kernel"], str(self.bundle / kernel))
         self.assertTrue(any("recipe.toml" in item
                             for item in state["warnings"]))
         with self.assertRaisesRegex(ImageError, "disk format does not match"):
@@ -216,7 +227,9 @@ class RuntimeImageInspectionTests(unittest.TestCase):
                              self.manifest)
         state = self.inspect()
         self.assertEqual(state["status"], "ready")
-        self.assertEqual(state["kernel"], str(self.bundle / "kernel"))
+        self.assertEqual(
+            state["kernel"], str(self.bundle / self.recipe.kernel_file)
+        )
 
     def test_launcher_reports_stale_inputs_and_rejects_corrupted_payload(self):
         topology = self.workspace / "machine.yaml"

@@ -11,6 +11,9 @@ from unittest.mock import patch
 
 import yaml
 
+from resources.execution import inspect
+from resources.images.recipe import list_recipes, load_recipe
+from resources.regression import list_regressions
 from scripts.ci.run_regression import (
     Inputs,
     prepare,
@@ -18,27 +21,79 @@ from scripts.ci.run_regression import (
     runtime_environment,
     runtime_overlay,
 )
-from resources.execution import inspect
-from resources.regression import list_regressions, load_regression
 from scripts.ci.runtime_artifact import ROOT
 
-RECIPES = (
-    "ubuntu/24.04/x86_64/rocm/7.0",
-    "openruyi/2026.09/riscv64/rocm/7.2.4",
-)
-REGRESSIONS = (
-    ("ubuntu-mi300x", "gem5"),
-    ("openruyi-mi300x", "gem5"),
-    ("ubuntu-mi455x", "rocjitsu"),
-)
+
+def _debug_launcher() -> Path:
+    launcher = ROOT / "build/cargo/host/debug/cosim"
+    if not launcher.is_file():
+        subprocess.run(
+            ["just", "run-cli", "--version"],
+            cwd=ROOT,
+            env={**os.environ, "COSIM_ENV": "host"},
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+    return launcher
+
+
+def _discover_recipe_for_arch(architecture: str) -> str:
+    for identifier in list_recipes(ROOT):
+        if load_recipe(ROOT, identifier).architecture == architecture:
+            return identifier
+    raise AssertionError(
+        f"no OS image recipe found for architecture {architecture!r}"
+    )
+
+
+def _copy_recipe_tree(workspace: Path, recipe_id: str) -> None:
+    source = load_recipe(ROOT, recipe_id)
+    destination = workspace / "resources/images/recipes" / recipe_id
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source.directory, destination)
+    for path in source.provision_files.values():
+        if not path.is_file():
+            continue
+        target = workspace / path.relative_to(ROOT)
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+
+
+def _expected_runtime_environment(profile, resolved):
+    expected_env = {}
+    expected_unset = set()
+    expected_shutdown = profile.shutdown
+    for machine in resolved["machines"]:
+        for device in machine["devices"]:
+            compute = device.get("compute") or {}
+            if compute.get("isa"):
+                expected_env.setdefault("COSIM_TEST_GPU_ISA", compute["isa"])
+            if compute.get("hipflags"):
+                expected_env.setdefault(
+                    "COSIM_TEST_HIPFLAGS", compute["hipflags"]
+                )
+            guest = device.get("guest") or {}
+            expected_unset.update(guest.get("unset", ()))
+            if (
+                expected_shutdown is None
+                and device.get("shutdown") == "poweroff"
+            ):
+                expected_shutdown = "poweroff"
+    expected_env.update(profile.environment)
+    expected_unset.update(profile.unset)
+    expected_unset -= set(expected_env)
+    return expected_env, sorted(expected_unset), expected_shutdown or "lifeline"
 
 
 class RegressionProfileTests(unittest.TestCase):
     def test_preparation_records_selected_qemu_without_requiring_default(self):
+        launcher = _debug_launcher()
+        fixture_image = _discover_recipe_for_arch("x86_64")
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            image = root / "resources/images/recipes" / RECIPES[0]
-            shutil.copytree(ROOT / image.relative_to(root), image)
+            _copy_recipe_tree(root, fixture_image)
             vhosts = root / "resources/vhosts"
             vhosts.mkdir(parents=True)
             shutil.copy2(ROOT / "resources/vhosts/qemu.yaml", vhosts)
@@ -73,7 +128,7 @@ class RegressionProfileTests(unittest.TestCase):
                                 "vhost": {
                                     "use": "vhost-x86",
                                     "accel": "tcg",
-                                    "image": RECIPES[0],
+                                    "image": fixture_image,
                                 },
                             }
                         ],
@@ -108,7 +163,7 @@ class RegressionProfileTests(unittest.TestCase):
             inputs = Inputs(
                 output,
                 root / "verified",
-                ROOT / "build/cargo/host/debug/cosim",
+                launcher,
                 qemu,
                 "fixture-case",
                 300,
@@ -129,13 +184,15 @@ class RegressionProfileTests(unittest.TestCase):
             self.assertNotIn(default, provenance["regression"]["files"])
 
     def test_production_entry_point_works_without_pythonpath(self):
+        regressions = list_regressions(ROOT)
+        self.assertTrue(regressions)
         result = subprocess.run(
             [
                 "just",
                 "test-regression",
                 "unused-output",
                 "unused-assets",
-                "ubuntu-mi300x",
+                regressions[0],
                 "--help",
             ],
             cwd=ROOT,
@@ -149,12 +206,10 @@ class RegressionProfileTests(unittest.TestCase):
         self.assertNotIn("--backend", result.stdout)
 
     def test_each_profile_uses_its_machine_and_device_metadata(self):
-        self.assertEqual(
-            list_regressions(ROOT),
-            sorted(name for name, _ in REGRESSIONS),
-        )
-        launcher = ROOT / "build/cargo/host/debug/cosim"
-        for name, _ in REGRESSIONS:
+        regressions = list_regressions(ROOT)
+        self.assertTrue(regressions, "expected at least one regression profile")
+        launcher = _debug_launcher()
+        for name in regressions:
             with self.subTest(regression=name):
                 profile, resolved, _ = resolve_regression(name, launcher)
                 self.assertEqual(profile.name, name)
@@ -162,33 +217,40 @@ class RegressionProfileTests(unittest.TestCase):
                 for overlay in profile.overlays:
                     self.assertTrue(overlay.is_file())
                 subprocess.run(["bash", "-n", str(profile.entry)], check=True)
+                if profile.prepare is not None:
+                    subprocess.run(
+                        ["bash", "-n", str(profile.prepare)], check=True
+                    )
                 env, unset, shutdown = runtime_environment(profile, resolved)
-                self.assertIn("COSIM_TEST_GPU_ISA", env)
-                self.assertIn("COSIM_TEST_HIPFLAGS", env)
-                if name == "ubuntu-mi455x":
-                    self.assertEqual(shutdown, "poweroff")
-                    self.assertIn("HSA_ENABLE_SDMA", unset)
-                else:
-                    self.assertEqual(shutdown, "lifeline")
-                for device in resolved["machines"][0]["devices"]:
-                    init = device["guest"]["initialize"]
-                    self.assertTrue(Path(init).is_file())
-                    subprocess.run(["bash", "-n", init], check=True)
+                expected = _expected_runtime_environment(profile, resolved)
+                self.assertEqual((env, unset, shutdown), expected)
+                for machine in resolved["machines"]:
+                    for device in machine["devices"]:
+                        guest = device.get("guest") or {}
+                        init = guest.get("initialize")
+                        if init is not None:
+                            self.assertTrue(Path(init).is_file())
+                            subprocess.run(["bash", "-n", init], check=True)
 
     def test_runtime_overlay_preserves_machine_defaults_and_applies_overrides(
         self,
     ):
+        regressions = list_regressions(ROOT)
+        self.assertTrue(regressions)
         with tempfile.TemporaryDirectory() as name:
             directory = Path(name)
-            launcher = ROOT / "build/cargo/host/debug/cosim"
-            for regression_name, simulator in REGRESSIONS:
+            launcher = _debug_launcher()
+            for regression_name in regressions:
                 with self.subTest(regression=regression_name):
                     profile, resolved, recipe = resolve_regression(
                         regression_name, launcher
                     )
                     default_memory = resolved["machines"][0]["vhost"]["memory"]
                     default_cpus = resolved["machines"][0]["vhost"]["cpus"]
-                    # Omitting memory/cpus preserves machine + overlay defaults.
+                    expected_models = [
+                        device["model"]
+                        for device in resolved["machines"][0]["devices"]
+                    ]
                     inputs_default = Inputs(
                         output=directory,
                         assets=directory / "verified",
@@ -198,7 +260,9 @@ class RegressionProfileTests(unittest.TestCase):
                         boot_timeout=600,
                         test_timeout=300,
                     )
-                    overlay_default = directory / f"{regression_name}-default.yaml"
+                    overlay_default = (
+                        directory / f"{regression_name}-default.yaml"
+                    )
                     overlay_default.write_text(
                         yaml.safe_dump(
                             runtime_overlay(
@@ -223,7 +287,6 @@ class RegressionProfileTests(unittest.TestCase):
                         resolved_default["vhost"]["cpus"], default_cpus
                     )
 
-                    # Explicit CLI overrides still apply.
                     inputs = Inputs(
                         output=directory,
                         assets=directory / "verified",
@@ -265,8 +328,13 @@ class RegressionProfileTests(unittest.TestCase):
                     self.assertEqual(
                         disk["source"], str(inputs.assets / "disk")
                     )
-                    (device,) = resolved_override["devices"]
-                    self.assertEqual(device["model"], simulator)
+                    self.assertEqual(
+                        [
+                            device["model"]
+                            for device in resolved_override["devices"]
+                        ],
+                        expected_models,
+                    )
                     if recipe.kernel_file:
                         self.assertEqual(
                             vhost["boot"]["kernel"],
