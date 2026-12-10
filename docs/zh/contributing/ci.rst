@@ -29,8 +29,9 @@ CI 与本地构建解析相同的机器、模拟器、设备、镜像和测试�
 快速检查
 --------
 
-``ci.yml`` 包含 5 个任务：将工作流语法、补丁规范、维护者覆盖率、ShellCheck 与 modprobe
-参数检查合并为 ``Static Checks``；编译并缓存一份固定版本 QEMU（``Build QEMU (x86_64)``）
+``ci.yml`` 包含 5 个任务：将工作流语法、补丁规范、维护者覆盖率、ShellCheck、modprobe
+参数检查与全部镜像配方的 Packer/Ansible 语法检查（``just check-image-syntax``）合并为
+``Static Checks``；编译并缓存一份固定版本 QEMU（``Build QEMU (x86_64)``）
 供 ``Rust Topology and Runtime`` 与 ``CI helper tests`` 复用；另独立运行 ``GPU Kernel Compile``。
 构建入口单元测试使用临时源码与工具夹具，不能证明真实 GPU 行为。
 
@@ -49,7 +50,8 @@ CI 与本地构建解析相同的机器、模拟器、设备、镜像和测试�
 
 ``scripts/ci/plan.py`` 跟随 Rust 解析器的 ``inspect`` 输出、模拟器配方、设备资源、
 镜像显式声明的 provisioning 文件与测试配方推导依赖。
-共享输入变化会选中所有使用者，包括其他镜像目录的引用。
+共享输入（如 ``resources/images/tasks/`` 或内置的 ``resources/images/ansible/fetch-results.yml``）
+变化会选中所有使用者。
 未分类的公共代码或已删除的声明触发完整门禁。手动触发时可指定一个镜像配方，
 留空则检查全部镜像回归配置。
 

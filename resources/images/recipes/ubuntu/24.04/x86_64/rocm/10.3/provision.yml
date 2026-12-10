@@ -21,6 +21,9 @@
           - ansible_distribution == "Ubuntu"
           - ansible_distribution_version == "24.04"
 
+    - name: Disable periodic APT actions in the test image
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.disable_periodic_apt }}"
+
     - name: Install the selected kernel and build tools
       ansible.builtin.apt:
         update_cache: true
@@ -43,7 +46,6 @@
         mode: "0755"
       loop:
         - /etc/apt/keyrings
-        - /etc/systemd/system/serial-getty@ttyS0.service.d
         - /usr/lib/firmware/amdgpu
         - /opt/cosim
         - "{{ rocm_deb_dir }}"
@@ -120,13 +122,8 @@
       environment:
         DEBIAN_FRONTEND: noninteractive
 
-    - name: Install the serial login override
-      ansible.builtin.copy:
-        src: "{{ cosim_provision_files.serial_getty }}"
-        dest: /etc/systemd/system/serial-getty@ttyS0.service.d/override.conf
-        owner: root
-        group: root
-        mode: "0644"
+    - name: Configure root autologin on the serial console
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.serial_console }}"
 
     - name: Configure ROCm runtime environment for all shells
       ansible.builtin.copy:
@@ -154,13 +151,10 @@
       changed_when: false
 
     - name: Defer amdgpu loading until device initialization
-      ansible.builtin.copy:
-        dest: /etc/modprobe.d/99-cosim-blacklist-amdgpu.conf
-        owner: root
-        group: root
-        mode: "0644"
-        content: |
-          blacklist amdgpu
+      ansible.builtin.import_tasks: "{{ cosim_provision_files.defer_drivers }}"
+      vars:
+        cosim_deferred_drivers:
+          - amdgpu
 
     - name: Refresh the selected kernel initramfs
       ansible.builtin.command: "update-initramfs -u -k {{ kernel_release }}"
@@ -226,10 +220,3 @@
     - name: Clean the APT cache
       ansible.builtin.command: apt-get clean
       changed_when: true
-
-    - name: Fetch the declared vHost results
-      ansible.builtin.fetch:
-        src: "{{ item.guest_path }}"
-        dest: "{{ cosim_result_directory }}/{{ item.name }}"
-        flat: true
-      loop: "{{ cosim_result_files }}"

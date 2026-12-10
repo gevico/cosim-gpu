@@ -320,10 +320,25 @@ check-cosim: check-rust
 check-image recipe:
     just check-guest-image "$1"
 
-# Check Packer HCL and Ansible syntax in the active environment
+# Check Packer HCL and Ansible syntax for one recipe, or all recipes when omitted
 [private]
-check-image-syntax recipe:
-    {{ dev }} scripts/host/cosim-image validate "$1" --syntax-only
+check-image-syntax recipe="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n "${1:-}" ]; then
+        {{ dev }} scripts/host/cosim-image validate "$1" --syntax-only
+        exit 0
+    fi
+    found=0
+    while IFS=$'\t' read -r id _; do
+        [ -n "$id" ] || continue
+        found=1
+        {{ dev }} scripts/host/cosim-image validate "$id" --syntax-only
+    done < <({{ dev }} scripts/host/cosim-image list)
+    if [ "$found" -eq 0 ]; then
+        echo "check-image-syntax: no image recipes found" >&2
+        exit 1
+    fi
 
 # Check an uncommitted patch file before creating its signed commit
 [private]

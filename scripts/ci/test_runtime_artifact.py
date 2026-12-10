@@ -11,10 +11,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from resources.images.recipe import list_recipes
 from scripts.ci import runtime_artifact
 
 
-RECIPE = "resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0"
+RECIPE = f"resources/images/recipes/{list_recipes(runtime_artifact.ROOT)[0]}"
 
 
 @unittest.skipUnless(shutil.which("just"), "requires just")
@@ -225,14 +226,23 @@ class RuntimeArtifactTests(unittest.TestCase):
 
     def test_vhost_source_changes_keep_the_gem5_key(self):
         original_key = runtime_artifact.build_key("gem5")
-        for name, before, after in (
-            (f"{RECIPE}/recipe.toml", "6.8.0-124-generic", "6.8.0-125-generic"),
-            (f"{RECIPE}/provision.yml", "- vim", "- nano"),
-            ("resources/vhosts/qemu.yaml", "memory: 8G", "memory: 16G"),
+        for name, updated in (
+            (
+                f"{RECIPE}/recipe.toml",
+                lambda text: text + "\n# vhost recipe edit\n",
+            ),
+            (
+                f"{RECIPE}/provision.yml",
+                lambda text: text + "\n# vhost playbook edit\n",
+            ),
+            (
+                "resources/vhosts/qemu.yaml",
+                lambda text: text.replace("memory: 8G", "memory: 16G"),
+            ),
         ):
             with self.subTest(file=name):
                 original = (self.root / name).read_text()
-                with self.changed(name, original.replace(before, after)):
+                with self.changed(name, updated(original)):
                     self.identity["project"] = "project-with-vhost-change"
                     self.assertEqual(
                         original_key, runtime_artifact.build_key("gem5")

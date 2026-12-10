@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import hashlib
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -12,9 +15,22 @@ import yaml
 
 from resources.images import builder
 from resources.images.errors import ImageError
-from resources.images.recipe import load_recipe
-from resources.regression import load_regression
+from resources.images.recipe import list_recipes, load_recipe
+from resources.images.toolchain import (
+    ANSIBLE_CORE_VERSION,
+    IMAGE_TOOL_DIR,
+    PACKER_VERSION,
+)
+from resources.regression import list_regressions, load_regression
 from scripts.ci.runtime_artifact import ROOT
+
+SERIAL_CONSOLE_TASK = "resources/images/tasks/serial-console.yml"
+DEFER_DRIVERS_TASK = "resources/images/tasks/defer-drivers.yml"
+DISABLE_PERIODIC_APT_TASK = "resources/images/tasks/disable-periodic-apt.yml"
+RESULT_FETCH_PLAYBOOK = "resources/images/ansible/fetch-results.yml"
+PROVISION_FILE_REF = re.compile(
+    r"^\{\{\s*cosim_provision_files\.([A-Za-z0-9_]+)\s*\}\}$"
+)
 
 
 def recipe_tasks(recipe):
@@ -22,12 +38,46 @@ def recipe_tasks(recipe):
     return playbook[0]["tasks"]
 
 
+def imported_task_paths(recipe):
+    entries = {}
+    for task in recipe_tasks(recipe):
+        target = task.get("ansible.builtin.import_tasks")
+        if not isinstance(target, str):
+            continue
+        match = PROVISION_FILE_REF.match(target.strip())
+        if not match:
+            continue
+        alias = match.group(1)
+        if alias in recipe.provision_files:
+            relative = (
+                recipe.provision_files[alias]
+                .resolve()
+                .relative_to(ROOT)
+                .as_posix()
+            )
+            entries[relative] = task
+    return entries
+
+
 class GuestProvisioningTests(unittest.TestCase):
     def test_guest_build_directory_matches_the_makefile_targets(self):
         script = (ROOT / "tests/recipes/hip/run.sh").read_text()
         self.assertIn('make -j1 "BUILDDIR=build"', script)
-        profile = load_regression(ROOT, "ubuntu-mi300x")
-        for program in (item["name"] for item in profile.workloads):
+        hip_entry = (ROOT / "tests/recipes/hip/run.sh").resolve()
+        hip_regressions = [
+            load_regression(ROOT, name)
+            for name in list_regressions(ROOT)
+            if load_regression(ROOT, name).entry.resolve() == hip_entry
+        ]
+        self.assertTrue(hip_regressions, "expected at least one HIP regression")
+        programs = sorted(
+            {
+                item["name"]
+                for profile in hip_regressions
+                for item in profile.workloads
+            }
+        )
+        for program in programs:
             with self.subTest(program=program):
                 result = subprocess.run(
                     [
@@ -48,25 +98,200 @@ class GuestProvisioningTests(unittest.TestCase):
                     f"make could not resolve build/{program}: {result.stderr}",
                 )
 
-    def test_ubuntu_images_configure_rocm_profile_and_defer_amdgpu(self):
-        for identifier in (
-            "ubuntu/24.04/x86_64/rocm/7.0",
-            "ubuntu/24.04/x86_64/rocm/10.3",
-        ):
+    def test_all_image_recipes_reuse_shared_tasks_without_cross_recipe_files(
+        self,
+    ):
+        recipes = list_recipes(ROOT)
+        self.assertTrue(recipes, "expected at least one OS image recipe")
+        recipes_root = (ROOT / "resources/images/recipes").resolve()
+        for identifier in recipes:
             with self.subTest(recipe=identifier):
                 recipe = load_recipe(ROOT, identifier)
-                tasks = recipe_tasks(recipe)
-                destinations = {
+                for name, path in recipe.provision_files.items():
+                    resolved = path.resolve()
+                    if resolved.is_relative_to(recipes_root):
+                        self.assertTrue(
+                            resolved.is_relative_to(recipe.directory.resolve()),
+                            f"recipe {identifier} must not reference another "
+                            f"recipe's file via provision.files.{name}: {path}",
+                        )
+                imports = imported_task_paths(recipe)
+                expected_tasks = [SERIAL_CONSOLE_TASK]
+                if recipe.distribution == "ubuntu":
+                    expected_tasks.append(DISABLE_PERIODIC_APT_TASK)
+                for relative_path in expected_tasks:
+                    self.assertIn(relative_path, imports)
+                self.assertFalse(
+                    any(
+                        "ansible.builtin.fetch" in task
+                        for task in recipe_tasks(recipe)
+                    ),
+                    f"recipe {identifier} should rely on built-in "
+                    f"{RESULT_FETCH_PLAYBOOK} instead of manual fetch tasks",
+                )
+                copy_destinations = {
                     task["ansible.builtin.copy"]["dest"]
-                    for task in tasks
+                    for task in recipe_tasks(recipe)
                     if "ansible.builtin.copy" in task
                     and "dest" in task["ansible.builtin.copy"]
                 }
-                self.assertIn("/etc/profile.d/cosim-rocm.sh", destinations)
-                self.assertIn("/etc/ld.so.conf.d/cosim-rocm.conf", destinations)
+                for dest in copy_destinations:
+                    self.assertFalse(
+                        dest.startswith("/etc/modprobe.d/")
+                        and "blacklist" in dest,
+                        f"recipe {identifier} should use {DEFER_DRIVERS_TASK} "
+                        f"instead of writing {dest} directly",
+                    )
+                if recipe.software == "rocm":
+                    self.assertIn(DEFER_DRIVERS_TASK, imports)
+                    defer_task = imports[DEFER_DRIVERS_TASK]
+                    drivers = defer_task.get("vars", {}).get(
+                        "cosim_deferred_drivers", []
+                    )
+                    self.assertIn("amdgpu", drivers)
+                if (
+                    recipe.distribution == "ubuntu"
+                    and recipe.software == "rocm"
+                ):
+                    self.assertIn(
+                        "/etc/profile.d/cosim-rocm.sh", copy_destinations
+                    )
+                    self.assertIn(
+                        "/etc/ld.so.conf.d/cosim-rocm.conf", copy_destinations
+                    )
+
+    def test_shared_task_definitions_implement_expected_contracts(self):
+        serial = yaml.safe_load(
+            (ROOT / SERIAL_CONSOLE_TASK).read_text(encoding="utf-8")
+        )
+        serial_copy = next(
+            task["ansible.builtin.copy"]
+            for task in serial
+            if "ansible.builtin.copy" in task
+        )
+        self.assertIn("cosim_serial_device", serial_copy["dest"])
+        self.assertIn("--autologin root", serial_copy["content"])
+
+        defer = yaml.safe_load(
+            (ROOT / DEFER_DRIVERS_TASK).read_text(encoding="utf-8")
+        )
+        defer_copy = next(
+            task["ansible.builtin.copy"]
+            for task in defer
+            if "ansible.builtin.copy" in task
+        )
+        self.assertEqual(
+            defer_copy["dest"],
+            "/etc/modprobe.d/99-cosim-blacklist-{{ item }}.conf",
+        )
+        self.assertIn("blacklist {{ item }}", defer_copy["content"])
+        assertions = [
+            cond
+            for task in defer
+            if "ansible.builtin.assert" in task
+            for cond in task["ansible.builtin.assert"]["that"]
+        ]
+        self.assertIn("cosim_deferred_drivers is not mapping", assertions)
+
+        fetch_play = yaml.safe_load(
+            (ROOT / RESULT_FETCH_PLAYBOOK).read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(fetch_play), 1)
+        self.assertEqual(fetch_play[0]["hosts"], "default")
+        self.assertTrue(fetch_play[0]["become"])
+        self.assertFalse(fetch_play[0]["gather_facts"])
+        fetch_task = next(
+            task
+            for task in fetch_play[0]["tasks"]
+            if "ansible.builtin.fetch" in task
+        )
+        self.assertEqual(fetch_task["loop"], "{{ cosim_result_files }}")
+        self.assertTrue(fetch_task["ansible.builtin.fetch"]["flat"])
+
+        apt = yaml.safe_load(
+            (ROOT / DISABLE_PERIODIC_APT_TASK).read_text(encoding="utf-8")
+        )
+        apt_copy = next(
+            task["ansible.builtin.copy"]
+            for task in apt
+            if "ansible.builtin.copy" in task
+        )
+        self.assertEqual(
+            apt_copy["dest"],
+            "/etc/apt/apt.conf.d/99cosim-no-periodic-updates",
+        )
+
+    def test_check_image_syntax_validates_all_recipes_and_fetch_playbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            for rel in (
+                "justfile",
+                "scripts/ci/ci.just",
+                "scripts/host/dev.sh",
+                "scripts/host/cosim-image",
+            ):
+                dst = workspace / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / rel, dst)
+            shutil.copytree(
+                ROOT / "resources/images",
+                workspace / "resources/images",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            (workspace / "resources/__init__.py").write_text("")
+            log = workspace / "invocations.log"
+            packer = (
+                workspace
+                / IMAGE_TOOL_DIR
+                / "packer"
+                / PACKER_VERSION
+                / "packer"
+            )
+            packer.parent.mkdir(parents=True, exist_ok=True)
+            packer.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "--version" ]; then\n'
+                f'  echo "Packer v{PACKER_VERSION}"\n'
+                "  exit 0\n"
+                "fi\n"
+                f'printf "packer %s\\n" "$*" >> "{log}"\n'
+            )
+            packer.chmod(0o755)
+            ansible = (
+                workspace
+                / IMAGE_TOOL_DIR
+                / "ansible"
+                / ANSIBLE_CORE_VERSION
+                / "bin/ansible-playbook"
+            )
+            ansible.parent.mkdir(parents=True, exist_ok=True)
+            ansible.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "--version" ]; then\n'
+                f'  echo "ansible-playbook [core {ANSIBLE_CORE_VERSION}]"\n'
+                "  exit 0\n"
+                "fi\n"
+                f'printf "ansible %s\\n" "$*" >> "{log}"\n'
+            )
+            ansible.chmod(0o755)
+            result = subprocess.run(
+                ["just", "check-image-syntax"],
+                cwd=workspace,
+                env={**os.environ, "COSIM_ENV": "host"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected_recipes = list_recipes(workspace)
+            self.assertTrue(expected_recipes)
+            for recipe_id in expected_recipes:
+                self.assertIn(f"Recipe is valid: {recipe_id}", result.stdout)
+            calls = log.read_text(encoding="utf-8")
+            self.assertIn("resources/images/ansible/fetch-results.yml", calls)
+            for recipe_id in expected_recipes:
                 self.assertIn(
-                    "/etc/modprobe.d/99-cosim-blacklist-amdgpu.conf",
-                    destinations,
+                    f"resources/images/recipes/{recipe_id}/provision.yml", calls
                 )
 
 
@@ -109,9 +334,7 @@ class BaseImageDownloadTests(unittest.TestCase):
             self.assertEqual(expected.read_bytes(), payload)
             self.assertEqual(len(calls), 2)
             self.assertIn("--continue-at", calls[0])
-            with patch.object(
-                builder.subprocess, "run"
-            ) as run_mock:
+            with patch.object(builder.subprocess, "run") as run_mock:
                 reused = builder.ensure_base_image(workspace, recipe)
             self.assertEqual(reused, uri)
             run_mock.assert_not_called()

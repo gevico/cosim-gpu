@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+- name: Create the serial console override directory
+  ansible.builtin.file:
+    path: "/etc/systemd/system/serial-getty@{{ cosim_serial_device | default('ttyS0') }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Enable root autologin on the serial console
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/serial-getty@{{ cosim_serial_device | default('ttyS0') }}.service.d/override.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Service]
+      ExecStart=
+      ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,38400,9600 %I $TERM

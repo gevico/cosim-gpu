@@ -145,8 +145,8 @@ OS 镜像保持设备无关，仅安装系统、软件栈和通用配置；具�
      - 软件栈环境变量（如 ``ROCM_PATH`` 与 ``PATH``）
    * - ``/etc/ld.so.conf.d/cosim-rocm.conf``
      - ROCm 动态库搜索路径（由 ``ldconfig`` 生效）
-   * - ``/etc/modprobe.d/99-cosim-blacklist-amdgpu.conf``
-     - 开机禁用自动加载 ``amdgpu``，推迟至运行时设备初始化
+   * - ``/etc/modprobe.d/99-cosim-blacklist-<driver>.conf``
+     - 由 ``defer-drivers.yml`` 生成，开机禁用自动加载目标驱动（如 ``amdgpu``），推迟至运行时设备初始化
    * - ``/lib/modules/$(uname -r)/updates/dkms/amdgpu.ko.zst``
      - DKMS amdgpu 内核模块（Ubuntu 镜像）
    * - ``$COSIM_DEVICE_DIR``\ （运行时 9p 挂载）

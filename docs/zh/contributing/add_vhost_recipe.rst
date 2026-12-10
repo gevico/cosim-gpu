@@ -62,8 +62,10 @@
 ``accelerator``）以及 ``[result]`` 导出文件（例如直接引导所需的 ``kernel`` 与版本
 清单）。
 
-配方自有的通用系统配置（如串口自动登录配置 ``serial-getty-override.conf``）放在
-``files/`` 目录并在 ``[provision.files]`` 中声明，使其内容自动纳入镜像输入指纹。
+跨发行版复用的公共配置任务位于 ``resources/images/tasks/``，在 ``[provision.files]``
+中按需声明并通过 ``ansible.builtin.import_tasks`` 引入，构建器会自动将它们纳入输入指纹、
+构建期暂存快照与 CI 变更选择。配方自有的附加配置（例如固定包清单）放在 ``files/`` 目录
+并在 ``[provision.files]`` 中声明，不要跨目录引用其他配方的 ``files/``。
 
 编写安装剧本（``provision.yml``）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -71,11 +73,19 @@
 参照 :ref:`ref-vhost-recipe-provision` 编写单个 ``provision.yml`` 完成操作系统、
 内核、软件栈和通用环境配置：
 
+- 通过 ``ansible.builtin.import_tasks`` 复用 ``resources/images/tasks/`` 下的公共任务：
+
+  - ``serial-console.yml``：为回归串口配置 root 自动登录（默认 ``ttyS0``，可通过
+    ``cosim_serial_device`` 覆盖）。
+  - ``defer-drivers.yml``：按 ``cosim_deferred_drivers`` 列表写入
+    ``/etc/modprobe.d/99-cosim-blacklist-<driver>.conf``，把驱动加载推迟到运行时设备
+    初始化阶段（修改 initramfs 依赖时执行 ``update-initramfs``）。
+  - ``disable-periodic-apt.yml``：Ubuntu/APT 发行版停用并屏蔽周期性自动更新。
+
+- ``[result]`` 声明的导出文件由构建器在 ``provision.yml`` 完成后通过内置的
+  ``resources/images/ansible/fetch-results.yml`` 自动拉回，配方剧本无需手写 ``fetch`` 步骤。
 - 将软件栈环境变量和动态库路径写入 ``/etc/profile.d/cosim-*.sh`` 与
   ``/etc/ld.so.conf.d/``\ （并执行 ``ldconfig``）。
-- 写入通用的 ``/etc/modprobe.d/99-cosim-blacklist-amdgpu.conf``\ （``blacklist amdgpu``），
-  把驱动加载推迟到运行时设备初始化阶段（修改 initramfs 依赖时执行 ``update-initramfs``）。
-- 末尾使用 ``fetch`` 导出 ``[result]`` 声明的文件。
 
 .. warning::
 
@@ -126,8 +136,8 @@
    just check-maintainers
    just docs-check
 
-仅需快速校验 Packer 与 Ansible 语法时，也可运行 ``just check-image-syntax <配方标识>``，
-不启动构建虚拟机。
+仅需快速校验 Packer 与 Ansible 语法时，可运行 ``just check-image-syntax <配方标识>``
+（不带参数时校验全部镜像配方，CI 的 ``Static Checks`` 也会自动执行），不启动构建虚拟机。
 
 真实镜像构建应在 Linux KVM 主机或镜像 CI 任务中执行；``cosim run`` 本身只消费
 已构建好的镜像产物并打印其哈希与构建时间，不会自动触发 Packer：

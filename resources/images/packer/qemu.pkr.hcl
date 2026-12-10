@@ -81,6 +81,10 @@ variable "ansible_playbook" {
   type = string
 }
 
+variable "result_fetch_playbook" {
+  type = string
+}
+
 variable "ansible_command" {
   type = string
 }
@@ -137,6 +141,18 @@ build {
   provisioner "ansible" {
     command         = var.ansible_command
     playbook_file   = var.ansible_playbook
+    user            = var.ssh_username
+    use_proxy       = true
+    ansible_env_vars = [
+      "ANSIBLE_LOCAL_TEMP=${var.ansible_tmp_dir}",
+      "ANSIBLE_SSH_CONTROL_PATH_DIR=/tmp/cosim-ansible-cp",
+    ]
+    extra_arguments = ["--extra-vars", jsonencode(var.ansible_variables)]
+  }
+
+  provisioner "ansible" {
+    command         = var.ansible_command
+    playbook_file   = var.result_fetch_playbook
     user            = var.ssh_username
     use_proxy       = true
     ansible_env_vars = [

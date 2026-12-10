@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+- name: Fetch declared result files from the vHost
+  hosts: default
+  become: true
+  gather_facts: false
+  vars:
+    ansible_ssh_transfer_method: piped
+    ansible_pipelining: true
+  tasks:
+    - name: Fetch declared result files from the vHost
+      ansible.builtin.fetch:
+        src: "{{ item.guest_path }}"
+        dest: "{{ cosim_result_directory }}/{{ item.name }}"
+        flat: true
+      loop: "{{ cosim_result_files }}"

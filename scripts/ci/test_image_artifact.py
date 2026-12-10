@@ -24,12 +24,13 @@ from scripts.ci.image_artifact import (
 from resources.images.bundle import write_manifest
 from resources.images.errors import ImageError
 from resources.images.fingerprint import digest_json, sha256_file
-from resources.images.recipe import load_recipe
+from resources.images.recipe import list_recipes, load_recipe
 
 
-BUILD_IMAGE_ROOT = "build/images/ubuntu/24.04/x86_64/rocm/7.0"
-IMAGE_ROOT = "images/ubuntu/24.04/x86_64/rocm/7.0"
-RECIPE_ID = "ubuntu/24.04/x86_64/rocm/7.0"
+WORKSPACE = Path(__file__).resolve().parents[2]
+RECIPE_ID = list_recipes(WORKSPACE)[0]
+BUILD_IMAGE_ROOT = f"build/images/{RECIPE_ID}"
+IMAGE_ROOT = f"images/{RECIPE_ID}"
 
 
 class PublishedImageReadinessTests(unittest.TestCase):
