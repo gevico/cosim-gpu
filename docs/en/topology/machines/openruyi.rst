@@ -18,7 +18,7 @@ From the repository root, with network access for the first build:
 
     just build-qemu 2 riscv64
     just build-gem5 1
-    just build-rocm-assets openruyi/2026.09/riscv64/rocm/7.2.4
+    just build-guest-image openruyi/2026.09/riscv64/rocm/7.2.4
 
 The recipe follows the same Packer/Ansible workflow as the Ubuntu recipe under
 ``resources/images/recipes/``. It verifies the base image's SHA-256, installs

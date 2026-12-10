@@ -15,6 +15,7 @@ In this chapter
    :maxdepth: 1
 
    workflow
+   add_simulator
    add_vhost_recipe
    patch_check
    maintainers
@@ -26,7 +27,8 @@ Recommended path
 ----------------
 
 - First contribution: read :doc:`workflow`, then :doc:`patch_check`
-- New guest distribution or image variant: read :doc:`add_vhost_recipe`
+- Add a device simulator and device recipe: read :doc:`add_simulator`
+- Add a vHost template or device-free image recipe: read :doc:`add_vhost_recipe`
 - Rust changes: also read :doc:`rust_guidelines`
 - Documentation changes: read :doc:`documentation` and run ``just docs-check``
 - To find the reviewers: see :doc:`maintainers`

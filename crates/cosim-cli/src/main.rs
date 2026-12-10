@@ -10,7 +10,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::builder::BoolishValueParser;
 use clap::{ArgAction, Args, Parser, Subcommand};
-use cosim_runtime::{Event, ExecEnv, RunOptions, SessionLayout, Shutdown, Status};
+use cosim_runtime::{Event, ExecEnv, ImageState, RunOptions, SessionLayout, Shutdown, Status};
+use cosim_topology::Topology;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
@@ -33,11 +34,23 @@ enum Command {
     /// Validate a topology; --assets also checks local input files.
     Validate {
         topology: PathBuf,
+        #[arg(long = "overlay")]
+        overlays: Vec<PathBuf>,
         #[arg(long)]
         assets: bool,
     },
+    /// Print the resolved topology without checking assets or launching processes.
+    Inspect {
+        topology: PathBuf,
+        #[arg(long = "overlay")]
+        overlays: Vec<PathBuf>,
+    },
     /// Print machines and device connections as a Mermaid flowchart.
-    Graph { topology: PathBuf },
+    Graph {
+        topology: PathBuf,
+        #[arg(long = "overlay")]
+        overlays: Vec<PathBuf>,
+    },
     /// Print the JSON Schema of topology documents.
     Schema,
     /// Start every process and supervise the session until it ends.
@@ -72,6 +85,9 @@ enum Command {
 #[derive(Args)]
 struct Target {
     topology: PathBuf,
+    /// Layered YAML overlay file(s) merged onto matching machines.
+    #[arg(long = "overlay")]
+    overlays: Vec<PathBuf>,
     /// New session directory; defaults to .cosim/<random name>.
     #[arg(long)]
     run_dir: Option<PathBuf>,
@@ -106,10 +122,12 @@ fn main() -> ExitCode {
 
 async fn execute(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Validate { topology, assets } => {
-            let mut topology = cosim_topology::load(&topology, &cli.resources)?;
-            let workspace = image_workspace()?;
-            cosim_runtime::prepare_image_recipes(&mut topology, &workspace, false)?;
+        Command::Validate {
+            topology,
+            overlays,
+            assets,
+        } => {
+            let (topology, _, _) = resolve_topology(&topology, &overlays, &cli.resources, false)?;
             SessionLayout::check_identifiers(&topology)?;
             let page_size = cosim_runtime::page_size()?;
             for machine in &topology.machines {
@@ -126,8 +144,12 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
                 topology.device_count()
             );
         }
-        Command::Graph { topology } => {
-            let topology = cosim_topology::load(&topology, &cli.resources)?;
+        Command::Inspect { topology, overlays } => {
+            let topology = cosim_topology::load_overlays(&topology, &overlays, &cli.resources)?;
+            println!("{}", serde_json::to_string_pretty(&topology)?);
+        }
+        Command::Graph { topology, overlays } => {
+            let topology = cosim_topology::load_overlays(&topology, &overlays, &cli.resources)?;
             print!("{}", cosim_topology::graph(&topology));
         }
         Command::Schema => {
@@ -142,9 +164,8 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
             qemu_img,
             stdin_lifeline,
         } => {
-            let mut topology = cosim_topology::load(&target.topology, &cli.resources)?;
-            let original_topology = topology.clone();
-            let workspace = image_workspace()?;
+            let (topology, workspace, images) =
+                resolve_topology(&target.topology, &target.overlays, &cli.resources, !dry_run)?;
             let qemu_img = match qemu_img {
                 Some(path) => path,
                 None => workspace
@@ -153,13 +174,11 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
                     .context("the qemu-img path must be valid UTF-8")?
                     .to_owned(),
             };
-            let images = cosim_runtime::prepare_image_recipes(&mut topology, &workspace, !dry_run)?;
-            let assets_topology = if dry_run && images.iter().any(|image| image.status != "ready") {
-                &original_topology
+            if dry_run {
+                cosim_runtime::check_assets_allowing_unready_images(&topology, &images)?;
             } else {
-                &topology
-            };
-            cosim_runtime::check_assets(assets_topology)?;
+                cosim_runtime::check_assets(&topology)?;
+            }
             let layout = target.layout(if dry_run {
                 Purpose::DryRun
             } else {
@@ -180,21 +199,24 @@ async fn execute(cli: Cli) -> Result<ExitCode> {
                 run_for.map(Duration::from_secs),
                 qemu_img,
             )?;
-            return run(&plan, &options, stdin_lifeline).await;
+            return run(&plan, &images, &options, stdin_lifeline).await;
         }
         Command::Clean { run_dir } => cosim_runtime::clean(&run_dir)?,
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn image_workspace() -> Result<PathBuf> {
-    match std::env::var_os("COSIM_WORKSPACE") {
-        Some(workspace) if !workspace.is_empty() => {
-            std::fs::canonicalize(PathBuf::from(workspace)).context("resolve COSIM_WORKSPACE")
-        }
-        Some(_) => anyhow::bail!("COSIM_WORKSPACE must not be empty"),
-        None => std::env::current_dir().context("read the current workspace directory"),
-    }
+fn resolve_topology(
+    path: &Path,
+    overlays: &[PathBuf],
+    resources: &Path,
+    require_ready_images: bool,
+) -> Result<(Topology, PathBuf, Vec<ImageState>)> {
+    let mut topology = cosim_topology::load_overlays(path, overlays, resources)?;
+    let workspace = cosim_topology::workspace_root()?;
+    let images =
+        cosim_runtime::prepare_image_recipes(&mut topology, &workspace, require_ready_images)?;
+    Ok((topology, workspace, images))
 }
 
 impl Target {
@@ -220,6 +242,7 @@ impl Target {
 
 async fn run(
     plan: &cosim_runtime::Plan,
+    images: &[ImageState],
     options: &RunOptions,
     stdin_lifeline: bool,
 ) -> Result<ExitCode> {
@@ -231,6 +254,9 @@ async fn run(
     let mut terminate = signal(SignalKind::terminate())?;
     let (events, mut received) = mpsc::unbounded_channel();
     println!("session: {}", plan.layout.run_dir.display());
+    for image in images {
+        print_image_provenance(image);
+    }
     let session = cosim_runtime::run(plan, options, &shutdown, events);
     tokio::pin!(session);
     let verdict = loop {
@@ -272,6 +298,31 @@ fn watch_stdin(shutdown: &Shutdown) {
         while matches!(stdin.read(&mut buffer), Ok(count) if count > 0) {}
         graceful.cancel();
     });
+}
+
+fn print_image_provenance(image: &ImageState) {
+    let input = short_hash(image.input_key.as_deref());
+    let disk = short_hash(image.disk_sha256.as_deref());
+    let built = image.built_at.as_deref().unwrap_or("unknown");
+    println!(
+        "image: {} (input={input}, disk={disk}, built={built})",
+        image.recipe.id
+    );
+    if !image.warnings.is_empty() {
+        eprintln!(
+            "warning: image {} was built from different inputs; continuing with the existing bundle. Run `just build-guest-image {}` to build the current recipe: {}",
+            image.recipe.id,
+            image.recipe.id,
+            image.warnings.join("; ")
+        );
+    }
+}
+
+fn short_hash(value: Option<&str>) -> &str {
+    match value {
+        Some(hash) => hash.get(..12).unwrap_or(hash),
+        None => "unknown",
+    }
 }
 
 fn print_event(event: &Event) {

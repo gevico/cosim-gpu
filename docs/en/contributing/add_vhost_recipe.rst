@@ -2,93 +2,163 @@
 
 .. _contrib-add-vhost-recipe:
 
-Add a vHost image recipe
-========================
+Add a vHost and Image Recipe
+============================
 
-Use this workflow when a new distribution, architecture or software version
-needs a different image build. A runtime-only difference belongs in a vHost
-template, not in a new recipe.
+Use this guide when adding a guest (vHost) template, or when a new
+distribution, architecture or software stack requires a new device-free OS
+image recipe.
 
-1. Choose the identifier
-------------------------
+When to Add a vHost Template vs. an Image Recipe
+------------------------------------------------
 
-Create exactly this five-level directory::
+- **Guest hardware or boot parameters only** (architecture, QEMU ``machine``
+  type, ``accel``, ``cpu``, ``guest_memory`` or boot options): add or adjust a
+  vHost template under ``resources/vhosts/`` without creating a new image
+  recipe.
+- **New distribution, architecture, kernel or software stack** (such as a new
+  Ubuntu/OpenRuyi release or ROCm/driver stack): add an image recipe under
+  ``resources/images/recipes/``.
 
-   resources/images/recipes/
-     <distribution>/<release>/<architecture>/<software>/<software-release>/
+1. Define a vHost Template
+--------------------------
 
-The path is the identity. Do not add a second identifier or repeat its parts
-inside ``recipe.toml``.
-
-2. Declare the build
---------------------
-
-Add ``recipe.toml`` following :ref:`ref-vhost-recipe-toml` to declare the base
-image, installation parameters and exported files. Pin the base image's
-SHA-256 and make sure the selected CPU, memory, disk capacity and accelerator
-meet the requirements of this image build.
-
-Keep recipe-owned scripts, services and configuration in ``files/`` and
-reference them from ``provision.yml`` through ``{{ playbook_dir }}/files``.
-Use one playbook; do not introduce a second task-entry file unless the build
-has a demonstrated reusable split.
-
-3. Install the image contents
------------------------------
-
-Write ``provision.yml`` following :ref:`ref-vhost-recipe-provision` to install
-the operating-system packages, kernel, drivers and services needed by the
-vHost. Read the variables supplied by the recipe and fetch declared exported
-files in the final task.
-
-When boot initialization is needed, install an ``initialize`` script and its
-systemd service into the image, then enable the service. Software installation
-happens during image construction; future vHosts run boot initialization.
-
-Do not add full-system gem5 support or simulator-specific control utilities to
-the image. The project runs the operating system in QEMU and connects device
-models separately.
-
-4. Connect a vHost sample
--------------------------
-
-Add or update a template under ``resources/vhosts/``:
+Add a template under ``resources/vhosts/`` (shared templates live in
+``resources/vhosts/qemu.yaml``; specialized host architectures or TCG variants
+can live in sibling YAML files):
 
 .. code-block:: yaml
 
    templates:
      vhost-example:
-       use: vhost-x86
-       image: <distribution>/<release>/<architecture>/<software>/<software-release>
-       cmdline: console=ttyS0 root=/dev/vda1 rw
+       kind: qemu-vhost
+       machine: q35
+       accel: kvm
+       cpu: host
+       memory: 8G
+       cpus: 4
+       memory_map: true
        root_bus: virtio
 
-Machine samples then select that vHost under ``machine.vhost``; its image and
-boot fields remain part of the same topology.
+- A vHost template describes the virtual host platform only; it does not bind
+  to a specific GPU device or workload.
+- If the guest architecture uses a non-zero RAM base or memory holes (for
+  example ``0x8000_0000`` on RISC-V ``virt``), declare ``guest_memory``
+  explicitly on the template.
+- Select ``image`` and ``cmdline`` in the machine topology instead of creating
+  per-image composite templates such as ``vhost-*-rocm``.
 
-5. Validate
+2. Create a Device-Free Image Recipe
+------------------------------------
+
+When a new OS image is required, create this exact five-level directory:
+
+.. code-block:: text
+
+   resources/images/recipes/
+     <distribution>/<release>/<architecture>/<software>/<software-release>/
+
+The path is the recipe identity; do not repeat its components inside
+``recipe.toml``.
+
+Declare the build (``recipe.toml``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write ``recipe.toml`` (``schema = 2``) following :ref:`ref-vhost-recipe-toml`.
+Pin the base image HTTPS URL and SHA-256, declare build resources (``cpus``,
+``memory_mb``, ``disk_size``, ``accelerator``) and list exported files under
+``[result]`` (such as a direct-boot ``kernel`` and package records).
+
+Place recipe-owned OS configuration files (for example
+``serial-getty-override.conf``) in ``files/`` and declare them in
+``[provision.files]`` so their contents are included in the image input
+fingerprint.
+
+Write the provisioning playbook (``provision.yml``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Write a single ``provision.yml`` following :ref:`ref-vhost-recipe-provision` to
+install the operating system, kernel, software stack and generic guest setup:
+
+- Install software-stack environment exports and library paths under
+  ``/etc/profile.d/cosim-*.sh`` and ``/etc/ld.so.conf.d/`` (and run
+  ``ldconfig``).
+- Install a generic ``/etc/modprobe.d/99-cosim-blacklist-amdgpu.conf``
+  (``blacklist amdgpu``) so driver loading is deferred until runtime device
+  initialization (run ``update-initramfs`` if initramfs depends on it).
+- Fetch every declared ``[result]`` file at the end of the playbook.
+
+.. warning::
+
+   OS images must stay **device-free**: do not bake GPU firmware, ROMs,
+   discovery tables, device initialization scripts or
+   ``cosim-gpu-initialize.service`` into an image, and do not install
+   full-system gem5 control utilities. Device firmware and driver loading live
+   in ``resources/devices/`` via ``device.toml`` (``[guest]``) and
+   ``initialize.sh``, injected at runtime for the attached devices.
+
+3. Wire a Machine and Regression
+--------------------------------
+
+1. Combine the vHost template, image recipe and target device in
+   ``resources/machines/<machine>.yaml``:
+
+   .. code-block:: yaml
+
+      version: 1
+      imports:
+        - vhosts/qemu.yaml
+        - devices/gpu/mi300x/gem5.yaml
+      machines:
+        - id: m0
+          vhost:
+            use: vhost-x86
+            image: <distribution>/<release>/<architecture>/<software>/<software-release>
+            root_bus: virtio
+            cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
+          devices:
+            - {use: mi300x}
+
+2. Add at least one regression profile under ``tests/regressions/<name>.toml``
+   (CI checks that every image recipe is covered by at least one regression).
+   When CI needs smaller memory or vCPU counts than the base machine, place an
+   overlay under ``tests/regressions/overlays/`` and reference it with
+   ``overlays = [...]``.
+
+3. Update ``MAINTAINERS.yml`` if any new paths fall outside existing areas.
+
+4. Validate
 -----------
 
-Start with checks that do not build the large image:
+Start with fast checks that do not build the large image:
 
 .. code-block:: bash
 
-   just ci-rocm-assets inspect <recipe-id>
-   just ci-rocm-assets validate <recipe-id> --syntax-only
+   just check-guest-image <recipe-id>
+   just check-topology resources/machines/<machine>.yaml
+   just run-topology resources/machines/<machine>.yaml --dry-run
+   just check-rust
+   just test-python
+   just check-maintainers
    just docs-check
 
-``--syntax-only`` checks Packer and Ansible syntax without booting the build
-VM. Its first run may download required tools. Also run the Python checks in
-:ref:`contrib-ci` to exercise recipe parsing and image reuse.
+For fast syntax-only validation without booting a build VM, you can also run
+``just check-image-syntax <recipe-id>``.
 
-Run a real image build only on a Linux KVM host or in the image CI job. After
-the build, inspect the manifest and boot a machine that selects the new vHost.
-Record distribution-specific findings in this guide only after they are
-observed during implementation.
+Run full image builds on a Linux KVM host or in the image CI job. ``cosim run``
+consumes already-built bundles and prints their input hash, disk hash and build
+timestamp rather than invoking Packer automatically:
 
-Related pages
+.. code-block:: bash
+
+   just build-guest-image <recipe-id>
+   just run-topology resources/machines/<machine>.yaml
+
+Related Pages
 -------------
 
-- Recipe fields and installation files: :ref:`ref-vhost-image-recipe`
+- Add a simulator: :doc:`add_simulator`
+- vHost image recipe reference: :ref:`ref-vhost-image-recipe`
+- Existing vHost templates: :ref:`topo-vhosts`
 - CI validation workflow: :doc:`ci`
 - Documentation rules and local preview: :doc:`documentation`

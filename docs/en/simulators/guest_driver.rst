@@ -10,10 +10,9 @@ This page describes what co-simulation requires from the guest kernel, the amdgp
 Image and Driver Prerequisites
 -------------------------------
 
-- The guest image needs an amdgpu DKMS module matching the kernel (ROCm 7.0) together with companion modules such as ``amddrm_exec``; a missing module makes TTM initialization fail.
-- The IP discovery firmware lives at ``/usr/lib/firmware/amdgpu/mi300_discovery``, so ``discovery=2`` can read IP information from a file on disk.
-- The VBIOS file lives at ``/root/roms/mi300.rom`` and must be written into shared memory before the driver loads.
-- Automatic loading is provided by ``/lib/systemd/system/cosim-gpu-initialize.service`` and ``/usr/local/bin/cosim-gpu-initialize.sh``: write the ROM first, then run ``modprobe``.
+- The guest image needs an amdgpu DKMS module matching the kernel together with companion modules such as ``amddrm_exec``; a missing module makes TTM initialization fail.
+- OS images do not bake device firmware or boot services; IP discovery firmware and VBIOS ROM files are declared in ``resources/devices/gpu/<device>/device.toml`` under ``[guest]`` and staged into ``$COSIM_DEVICE_DIR`` over 9p at runtime.
+- Device setup is performed by ``resources/devices/gpu/<device>/initialize.sh``: install firmware and write the ROM, clear the blacklist, then run ``modprobe``.
 
 Kernel Command Line
 --------------------
@@ -69,12 +68,11 @@ This writes the 128 KiB MI300X VBIOS to physical addresses ``0xC0000`` to ``0xDF
 Automatic Loading and Manual Recovery
 --------------------------------------
 
-On a normal boot ``cosim-gpu-initialize.service`` performs the ROM write and the driver load. For manual recovery:
+During regression runs, ``scripts/ci/run_regression.py`` stages device assets and runs ``initialize.sh`` automatically. For manual initialization or recovery in an interactive session:
 
 .. code-block:: bash
 
-   dd if=/root/roms/mi300.rom of=/dev/mem bs=1k seek=768 count=128
-   modprobe amdgpu ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2
+   COSIM_DEVICE_DIR=/mnt/cosim-ci/devices/gpu0 bash /mnt/cosim-ci/devices/gpu0/initialize.sh
    dmesg | grep -i amdgpu | tail -20
 
 Verification
@@ -88,8 +86,6 @@ Verification
    # IP discovery and queue state
    rocminfo | head -40
    rocm-smi
-   # Did the automatic setup service succeed?
-   systemctl status cosim-gpu-initialize.service
 
 Seeing the MI300X device, the ``gfx942`` agent and usable ROCm queues means the functional path works. The first HIP program is covered in :ref:`gs-verify-guest`.
 
@@ -110,18 +106,18 @@ Common Failures
      - Use ``0x67`` rather than ``0x6f``.
    * - ``Failed to init DRM client: -13``
      - Whether ``amddrm_exec.ko.zst`` is present in the image
-     - Rebuild the image with ``just build-disk``.
+     - Rebuild the image with ``just build-guest-image <recipe-id>``.
    * - ``insmod`` reports a kernel version mismatch
      - The DKMS modules and ``uname -r``
      - Rebuild or replace the image with a matching kernel.
-   * - ``cosim-gpu-initialize.service`` fails
-     - ``journalctl -u cosim-gpu-initialize``
-     - Fix according to the log, then run the manual commands.
+   * - ``initialize.sh`` fails
+     - Serial log and ``dmesg``
+     - Verify firmware under ``$COSIM_DEVICE_DIR`` and driver parameters, then retry.
 
 Sources
 --------
 
-- Automatic initialization script: ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/cosim_gpu_initialize.sh``.
+- Automatic initialization script: ``resources/devices/gpu/mi300x/initialize.sh``.
 - Boot vHost: ``resources/vhosts/qemu.yaml``.
 - Driver-side ROM read: ``readROM()`` in ``third_party/gem5/src/dev/amdgpu/amdgpu_device.cc``.
 - Canonical parameter reference: :ref:`ref-guest-parameters`.

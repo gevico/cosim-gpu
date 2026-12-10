@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+
+[source]
+path = "third_party/rocm-systems"
+
+[build]
+entry = "build.py"
+config = "Release"
+binary = "rocjitsu"
+inputs = ["vfio-gcc.cmake"]
+
+[runtime]
+binary = "python3"
+entry = "run.py"
+shutdown = "poweroff"

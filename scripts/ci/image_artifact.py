@@ -6,10 +6,13 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
+import time
 import zipfile
 
 from resources.images.bundle import mark_verified_bundle, verify_bundle
@@ -63,7 +66,32 @@ class ArtifactMissing(RuntimeError):
     pass
 
 
-def github(arguments: list[str], lifecycle: Lifecycle) -> bytes:
+class TransientGitHubError(RuntimeError):
+    pass
+
+
+_TRANSIENT_HTTP = re.compile(r"\bHTTP 5\d\d\b")
+_TRANSIENT_NETWORK = (
+    "connection reset",
+    "eof",
+    "timeout",
+    "temporary failure",
+    "server error",
+)
+
+
+def _is_transient_github_error(response: object, message: str) -> bool:
+    if isinstance(response, dict):
+        status = str(response.get("status", ""))
+        if len(status) == 3 and status.startswith("5") and status.isdigit():
+            return True
+    if _TRANSIENT_HTTP.search(message):
+        return True
+    lower = message.lower()
+    return any(token in lower for token in _TRANSIENT_NETWORK)
+
+
+def _github_once(arguments: list[str], lifecycle: Lifecycle) -> bytes:
     lifecycle.check()
     with subprocess.Popen(
         ["gh", "api", *arguments], stdout=subprocess.PIPE,
@@ -71,17 +99,23 @@ def github(arguments: list[str], lifecycle: Lifecycle) -> bytes:
     ) as process:
         with lifecycle.own(process):
             try:
-                output, errors = process.communicate(timeout=60)
+                try:
+                    output, errors = process.communicate(timeout=60)
+                except subprocess.TimeoutExpired as error:
+                    raise TransientGitHubError(str(error)) from error
                 lifecycle.check()
                 if process.returncode:
+                    message = errors.decode(errors="replace")
                     try:
                         response = json.loads(output)
                     except (ValueError, UnicodeError):
                         response = {}
                     if (isinstance(response, dict)
                             and str(response.get("status")) in ("404", "410")):
-                        raise ArtifactMissing(errors.decode(errors="replace"))
-                    raise RuntimeError(errors.decode(errors="replace"))
+                        raise ArtifactMissing(message)
+                    if _is_transient_github_error(response, message):
+                        raise TransientGitHubError(message)
+                    raise RuntimeError(message)
                 return output
             finally:
                 if process.poll() is None or lifecycle.reason is not None:
@@ -89,10 +123,39 @@ def github(arguments: list[str], lifecycle: Lifecycle) -> bytes:
                     process.wait()
 
 
+def github(
+    arguments: list[str],
+    lifecycle: Lifecycle,
+    *,
+    attempts: int = 5,
+    base_delay: float = 2.0,
+) -> bytes:
+    for attempt in range(1, attempts + 1):
+        try:
+            return _github_once(arguments, lifecycle)
+        except TransientGitHubError as error:
+            lifecycle.check()
+            if attempt == attempts:
+                raise
+            delay = base_delay * (2 ** (attempt - 1))
+            print(
+                f"Transient GitHub API error (attempt {attempt}/{attempts}): "
+                f"{str(error).strip()}; retrying in {delay:.0f}s",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
+            lifecycle.check()
+    raise AssertionError("unreachable")
+
+
 def require_key(manifest: dict, key: str) -> None:
-    if (manifest["schema"] != 1 or manifest["input_key"] != key
-            or input_key(manifest["inputs"]) != key):
-        raise ValueError("ROCm artifact does not match the requested inputs")
+    if (
+        manifest["schema"] != 1
+        or manifest["input_key"] != key
+        or input_key(manifest["inputs"]) != key
+    ):
+        raise ValueError("image artifact does not match the requested inputs")
 
 
 def image_manifest_member(
@@ -125,13 +188,13 @@ def find_image(
         (artifact["workflow_run"]["id"], artifact["name"]): artifact
         for artifact in artifacts
     }
-    prefix = "rocm-guest-"
+    prefix = "guest-"
     for artifact in artifacts:
         if not artifact["name"].startswith(prefix):
             continue
         run_id = artifact["workflow_run"]["id"]
-        suffix = artifact["name"][len(prefix):]
-        metadata = records.get((run_id, "rocm-image-logs-" + suffix))
+        suffix = artifact["name"][len(prefix) :]
+        metadata = records.get((run_id, "image-logs-" + suffix))
         if metadata is None or metadata["size_in_bytes"] > 32 * 1024**2:
             continue
         try:
@@ -143,7 +206,7 @@ def find_image(
             if member is None:
                 continue
             if member.file_size > 64 * 1024:
-                raise ValueError("ROCm artifact manifest exceeds 64 KiB")
+                raise ValueError("image artifact manifest exceeds 64 KiB")
             manifest = json.loads(archive.read(member))
         if manifest.get("input_key") != key:
             continue
@@ -157,7 +220,7 @@ def find_image(
 def image_bundle_root(download: Path) -> Path:
     if download.is_symlink():
         raise ValueError(
-            "ROCm artifact download directory must not be a symlink"
+            "image artifact download directory must not be a symlink"
         )
     manifest = download / "manifest.json"
     if manifest.is_file() and not manifest.is_symlink():
@@ -169,11 +232,11 @@ def image_bundle_root(download: Path) -> Path:
     ]
     if not manifests:
         raise FileNotFoundError(
-            f"ROCm artifact manifest not found under {download}"
+            f"image artifact manifest not found under {download}"
         )
     if len(manifests) != 1:
         raise ValueError(
-            f"expected one ROCm artifact manifest under {download}, "
+            f"expected one image artifact manifest under {download}, "
             f"found {len(manifests)}"
         )
 
@@ -182,7 +245,7 @@ def image_bundle_root(download: Path) -> Path:
         download.resolve()
     ):
         raise ValueError(
-            "ROCm artifact manifest escapes its download directory"
+            "image artifact manifest escapes its download directory"
         )
     return bundle
 
@@ -201,7 +264,7 @@ def record_selection(image: PublishedImage | None, record: Path) -> Path | None:
     directory = None
     value = None
     if image is not None:
-        directory = Path(tempfile.mkdtemp(prefix="rocm-retained-", dir=parent))
+        directory = Path(tempfile.mkdtemp(prefix="image-retained-", dir=parent))
         value = {**asdict(image), "download_directory": str(directory)}
     record.write_text(json.dumps(value, indent=2) + "\n")
     return directory
@@ -210,8 +273,10 @@ def record_selection(image: PublishedImage | None, record: Path) -> Path | None:
 def discard_download(record: Path) -> None:
     value = json.loads(record.read_text())
     directory = Path(value["download_directory"])
-    if (directory.parent.resolve() != record.resolve().parent
-            or not directory.name.startswith("rocm-retained-")):
+    if (
+        directory.parent.resolve() != record.resolve().parent
+        or not directory.name.startswith("image-retained-")
+    ):
         raise ValueError("download cleanup must stay in its staging directory")
     if directory.is_symlink() or directory.is_file():
         directory.unlink()
@@ -221,7 +286,7 @@ def discard_download(record: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Reuse scoped ROCm artifacts by verified input identity"
+        description="Reuse scoped image artifacts by verified input identity"
     )
     commands = parser.add_subparsers(dest="operation", required=True)
     finder = commands.add_parser("find")

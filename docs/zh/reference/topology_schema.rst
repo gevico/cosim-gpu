@@ -18,7 +18,11 @@
 
    machines:
      - id: m0
-       vhost: {use: vhost-x86-rocm}
+       vhost:
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices: [{use: mi300x}]
 
 ``vhost`` 描述 QEMU 虚拟主机以及其操作系统如何启动；``devices`` 描述独立运行的
@@ -118,8 +122,8 @@ vHost 字段
 
 .. code-block:: bash
 
-   just run-cli schema
-   just run-cli validate resources/machines/single-gpu.yaml --assets
-   just check-cosim
+   just export schema
+   just check-topology resources/machines/single-gpu.yaml --assets
+   just check-rust
 
 镜像配方字段见 :ref:`ref-vhost-image-recipe`。

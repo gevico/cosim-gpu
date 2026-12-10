@@ -35,7 +35,7 @@ Python 依赖：
 
 .. code-block:: bash
 
-   just maint-paths scripts/host/cosim_launch.sh tests/   # 查询路径所属 area
+   just maint-paths scripts/host/dev.sh tests/       # 查询路径所属 area
    just maint-commits origin/main..                  # 查询提交涉及的 area
    just maint-areas                                  # 列出全部 area 和维护者
 

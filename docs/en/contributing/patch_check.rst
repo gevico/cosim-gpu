@@ -59,7 +59,7 @@ Check commits since a specific revision:
 ``just check-patch`` runs ``scripts/host/check_patch.sh``. The script prints only
 the commits that have problems, prefixed with the commit hash and the patch line
 number, and exits with a non-zero status when any commit has an error.
-``just check`` also runs ``just check-patch`` together with ShellCheck and the
+``just check-all`` also runs ``just check-patch`` together with ShellCheck and the
 other host-side checks described in :doc:`workflow`.
 
 Run ``scripts/host/checkpatch.pl`` directly for other inputs:
@@ -74,7 +74,7 @@ Run ``scripts/host/checkpatch.pl`` directly for other inputs:
    ./scripts/host/checkpatch.pl 0001-example.patch
 
    # Whole files instead of patches (does not check Signed-off-by)
-   ./scripts/host/checkpatch.pl -f scripts/host/cosim_launch.sh
+   ./scripts/host/checkpatch.pl -f scripts/host/dev.sh
 
    # An uncommitted patch file
    just check-patch-file <patch>

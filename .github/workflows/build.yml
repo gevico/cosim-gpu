@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       recipe:
-        description: Recipe to build and test with HIP; leave empty to test all recipes
+        description: Regression name or image recipe; leave empty to test all regressions
         required: false
         type: string
 
@@ -23,11 +23,14 @@ concurrency:
 
 jobs:
   changes:
-    name: Select image and regression checks
+    name: Select recipe dependencies
     runs-on: ubuntu-24.04
     outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+      regressions: ${{ steps.plan.outputs.regressions }}
       recipes: ${{ steps.plan.outputs.recipes }}
       regression: ${{ steps.plan.outputs.regression }}
+      simulators: ${{ steps.plan.outputs.simulators }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,124 +38,123 @@ jobs:
       - uses: extractions/setup-just@v4
         with:
           just-version: 1.51.0
-      - name: Select checks from all changed paths
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Select checks from recipe dependencies and changed paths
         id: plan
         env:
+          COSIM_ENV: host
           CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_RECIPE: ${{ inputs.recipe }}
-        run: |
-          python3 - <<'PYCODE' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-          from resources.images.recipe import list_recipes
+        run: python3 -m scripts.ci.plan select >> "$GITHUB_OUTPUT"
 
-          available = set(list_recipes(Path.cwd()))
-          requested = os.environ["CI_RECIPE"]
-          selected = set()
-          full = False
-          if requested:
-              if requested not in available:
-                  raise ValueError(f"unknown recipe: {requested}")
-              selected.add(requested)
-          else:
-              base = os.environ["CI_BASE"]
-              if not base or set(base) == {"0"}:
-                  full = True
-              else:
-                  paths = subprocess.check_output([
-                      "git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD",
-                  ]).split(b"\0")
-                  for path in map(os.fsdecode, filter(None, paths)):
-                      affected = {r for r in available
-                                  if path.startswith(f"resources/images/recipes/{r}/")}
-                      if affected:
-                          selected.update(affected)
-                      elif (not path.startswith("docs/")
-                            and path not in {"README.md", "README.zh.md"}):
-                          full = True
-              if full:
-                  selected = available
-          for recipe in selected:
-              profile = Path("resources/images/recipes") / recipe / "regression.toml"
-              if not profile.is_file():
-                  raise ValueError(f"recipe requires regression.toml: {recipe}")
-          print("regression=" + json.dumps(bool(selected)))
-          print("recipes=" + json.dumps(sorted(selected), separators=(",", ":")))
-          PYCODE
-
-  build-gem5:
+  environment:
+    name: Build shared development environment
     needs: changes
     if: needs.changes.outputs.regression == 'true'
-    name: Build gem5 (VEGA_X86)
+    runs-on: ubuntu-24.04
+    env:
+      COSIM_DEV_IMAGE: cosim-dev:ci
+      COSIM_ENVIRONMENT_CACHE_EPOCH: ${{ vars.COSIM_ENVIRONMENT_CACHE_EPOCH || '1' }}
+    outputs:
+      artifact: ${{ steps.publish.outputs.artifact-id }}
+      image-id: ${{ steps.identity.outputs.image-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.51.0
+      - name: Identify environment inputs
+        id: key
+        run: echo "key=$(just ci-environment key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: build/cache/environment
+          key: environment-v1-${{ steps.key.outputs.key }}
+      - name: Build the shared environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          just dev-image
+          just ci-environment package build/cache/environment
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: build/cache/environment
+          key: environment-v1-${{ steps.key.outputs.key }}
+      - name: Verify the environment and record its immutable identity
+        id: identity
+        run: echo "image-id=$(just ci-environment restore build/cache/environment)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: publish
+        with:
+          name: development-environment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/cache/environment/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  build-simulators:
+    name: ${{ matrix.label }}
+    needs: [changes, environment]
+    if: needs.changes.outputs.regression == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.simulators) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       COSIM_ENV: container
       COSIM_DEV_IMAGE: cosim-dev:ci
-      COSIM_GEM5_CACHE_EPOCH: ${{ vars.COSIM_GEM5_CACHE_EPOCH || '1' }}
-    outputs:
-      runtime-artifact: ${{ steps.runtime.outputs.artifact-id }}
+      COSIM_BUILD_IMAGE_ID: ${{ needs.environment.outputs.image-id }}
+      COSIM_SIMULATOR_CACHE_EPOCH: ${{ vars.COSIM_SIMULATOR_CACHE_EPOCH || '1' }}
+      SIMULATOR: ${{ matrix.simulator }}
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Init gem5 submodule
-        run: |
-          git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init --recursive --depth 1 third_party/gem5
-
       - uses: extractions/setup-just@v4
         with:
           just-version: 1.51.0
-
       - name: Install the workflow parser
         run: sudo apt-get update && sudo apt-get install -y python3-yaml
-
-      - name: Identify the complete gem5 build inputs
-        id: build-key
-        run: echo "key=$(just ci-gem5-key)" >> "$GITHUB_OUTPUT"
-
+      - name: Initialize selected simulator sources
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          just dev-sources --simulator "$SIMULATOR"
+      - name: Identify complete build inputs
+        id: key
+        run: echo "key=$(just ci-runtime key "$SIMULATOR" --targets-json "$TARGETS")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
-        id: gem5-cache
+        id: cache
         with:
-          path: build/cache/gem5-runtime/
-          key: gem5-runtime-v2-${{ steps.build-key.outputs.key }}
-
-      - name: Build the development image
-        if: steps.gem5-cache.outputs.cache-hit != 'true'
-        run: just dev-image
-
-      - name: Build gem5
-        if: steps.gem5-cache.outputs.cache-hit != 'true'
-        run: just build-gem5 "$(nproc)" GOLD_LINKER=True --linker=gold
-
-      - name: Verify binary
-        if: steps.gem5-cache.outputs.cache-hit != 'true'
-        run: test -f "$(just --evaluate gem5_build_dir)/$(just --evaluate gem5_binary)"
-
-      - name: Package gem5 and its runtime environment
-        if: steps.gem5-cache.outputs.cache-hit != 'true'
-        run: just ci-package-gem5 build/cache/gem5-runtime
-
+          path: build/cache/runtime/
+          key: simulator-v3-${{ steps.key.outputs.key }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          artifact-ids: ${{ needs.environment.outputs.artifact }}
+          path: build/environment
+          merge-multiple: true
+      - name: Restore the exact build environment
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: just ci-environment restore build/environment
+      - name: Build selected simulator targets
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: just build-simulator "$SIMULATOR" "$(nproc)" --targets-json "$TARGETS"
+      - name: Package declared build artifacts
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: just ci-runtime package "$SIMULATOR" build/cache/runtime --targets-json "$TARGETS"
       - uses: actions/cache/save@v4
-        if: steps.gem5-cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true'
         with:
-          path: build/cache/gem5-runtime/
-          key: gem5-runtime-v2-${{ steps.build-key.outputs.key }}
-
-      - name: Publish a verified build for this workflow run
-        run: just ci-reuse-gem5 build/cache/gem5-runtime build/ci-build
-
-      - name: Verify runtime cache integrity and provenance
-        run: just test-runtime-artifact build/cache/gem5-runtime build/ci-build
-
+          path: build/cache/runtime/
+          key: simulator-v3-${{ steps.key.outputs.key }}
+      - name: Publish verified artifacts, preserving original build provenance
+        run: |
+          just ci-runtime reuse "$SIMULATOR" build/cache/runtime build/ci-build --targets-json "$TARGETS"
+          just test-runtime-artifact "$SIMULATOR" build/cache/runtime build/ci-build --targets-json "$TARGETS"
       - uses: actions/upload-artifact@v4
-        id: runtime
         with:
-          name: gem5-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ matrix.simulator }}-runtime-${{ github.run_id }}-${{ github.run_attempt }}
           path: build/ci-build/
           if-no-files-found: error
           compression-level: 0
@@ -160,23 +162,35 @@ jobs:
 
   recipes:
     name: Recipe (${{ matrix.recipe }})
-    needs: changes
-    if: needs.changes.outputs.recipes != '[]'
+    needs: [changes, environment]
+    if: needs.changes.outputs.regression == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        recipe: ${{ fromJSON(needs.changes.outputs.recipes) }}
+      matrix: ${{ fromJSON(needs.changes.outputs.groups) }}
     uses: ./.github/workflows/image.yml
     with:
       recipe: ${{ matrix.recipe }}
+      regressions: ${{ matrix.regressions }}
+      environment-artifact: ${{ needs.environment.outputs.artifact }}
+      environment-image-id: ${{ needs.environment.outputs.image-id }}
 
   regression:
-    name: ROCm regression gate
+    name: Recipe regression gate
     if: always()
-    needs: [changes, recipes, build-gem5]
+    needs: [changes, environment, recipes, build-simulators]
     runs-on: ubuntu-24.04
     steps:
-      - name: Require successful checks
+      - name: Require successful selected checks
         env:
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: test "$FAILED" = false
+          REQUIRED: ${{ needs.changes.outputs.regression }}
+          BUILDS: ${{ needs.build-simulators.result }}
+          RECIPES: ${{ needs.recipes.result }}
+          ENVIRONMENT: ${{ needs.environment.result }}
+        run: |
+          test "$FAILED" = false
+          if [ "$REQUIRED" = true ]; then
+            test "$BUILDS" = success
+            test "$RECIPES" = success
+            test "$ENVIRONMENT" = success
+          fi

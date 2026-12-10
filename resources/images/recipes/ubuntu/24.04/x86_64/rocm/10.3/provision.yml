@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-- name: Provision the Ubuntu 24.04 MI455X vHost
+- name: Provision the Ubuntu 24.04 ROCm 10.3 vHost
   hosts: default
   become: true
   gather_facts: true
   vars_files:
-    - files/rocm-packages.yml
+    - "{{ cosim_provision_files.rocm_packages }}"
   vars:
     kernel_release: "{{ cosim_recipe_variables.kernel_release }}"
     kernel_version: "{{ cosim_recipe_variables.kernel_version }}"
@@ -120,42 +120,47 @@
       environment:
         DEBIAN_FRONTEND: noninteractive
 
-    - name: Install the serial login and delayed AMDGPU service
+    - name: Install the serial login override
       ansible.builtin.copy:
-        src: "{{ item.source }}"
-        dest: "{{ item.destination }}"
-        owner: root
-        group: root
-        mode: "{{ item.mode }}"
-      loop:
-        - source: "{{ cosim_provision_files.serial_getty }}"
-          destination: /etc/systemd/system/serial-getty@ttyS0.service.d/override.conf
-          mode: "0644"
-        - source: "{{ playbook_dir }}/files/cosim-gpu-initialize.service"
-          destination: /etc/systemd/system/cosim-gpu-initialize.service
-          mode: "0644"
-        - source: "{{ playbook_dir }}/files/cosim-gpu-initialize.sh"
-          destination: /usr/local/bin/cosim-gpu-initialize.sh
-          mode: "0755"
-        - source: "{{ playbook_dir }}/files/mi455x.conf"
-          destination: /etc/modprobe.d/99-cosim-mi455x.conf
-          mode: "0644"
-
-    - name: Install the discovery table from the MI455X device model
-      ansible.builtin.copy:
-        src: "{{ cosim_provision_files.mi455x_discovery }}"
-        dest: /usr/lib/firmware/amdgpu/ip_discovery.bin
+        src: "{{ cosim_provision_files.serial_getty }}"
+        dest: /etc/systemd/system/serial-getty@ttyS0.service.d/override.conf
         owner: root
         group: root
         mode: "0644"
 
-    - name: Install the rocjitsu IMU metadata container
-      ansible.builtin.script:
-        cmd: >-
-          {{ playbook_dir }}/files/gen-imu-metadata.py
-          /usr/lib/firmware/amdgpu/gc_12_1_0_imu.bin
-        executable: /usr/bin/python3
-        creates: /usr/lib/firmware/amdgpu/gc_12_1_0_imu.bin
+    - name: Configure ROCm runtime environment for all shells
+      ansible.builtin.copy:
+        dest: /etc/profile.d/cosim-rocm.sh
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          export ROCM_PATH="{{ rocm_path }}"
+          export PATH="$ROCM_PATH/bin:$PATH"
+          export LD_LIBRARY_PATH="$ROCM_PATH/lib:$ROCM_PATH/lib/rocm_sysdeps/lib:${LD_LIBRARY_PATH:-}"
+
+    - name: Register ROCm shared libraries with the dynamic linker
+      ansible.builtin.copy:
+        dest: /etc/ld.so.conf.d/cosim-rocm.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          {{ rocm_path }}/lib
+          {{ rocm_path }}/lib/rocm_sysdeps/lib
+
+    - name: Refresh dynamic linker cache
+      ansible.builtin.command: ldconfig
+      changed_when: false
+
+    - name: Defer amdgpu loading until device initialization
+      ansible.builtin.copy:
+        dest: /etc/modprobe.d/99-cosim-blacklist-amdgpu.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          blacklist amdgpu
 
     - name: Refresh the selected kernel initramfs
       ansible.builtin.command: "update-initramfs -u -k {{ kernel_release }}"
@@ -166,7 +171,7 @@
         set -eu
         uuid="$(grub-probe --target=fs_uuid /)"
         entry="gnulinux-{{ kernel_release }}-advanced-$uuid"
-        cat > /etc/default/grub.d/99-cosim-mi455x.cfg <<EOF
+        cat > /etc/default/grub.d/99-cosim-serial.cfg <<EOF
         GRUB_DISABLE_SUBMENU=y
         GRUB_DEFAULT="$entry"
         GRUB_CMDLINE_LINUX="console=ttyS0,115200n8"
@@ -198,13 +203,11 @@
         - {name: kernel-release, content: "{{ kernel_release }}"}
         - {name: amdgpu-module.txt, content: "{{ amdgpu_module_info.stdout }}"}
 
-    - name: Record package, compiler and modeled firmware versions
+    - name: Record package and compiler versions
       ansible.builtin.shell: |
         set -eu
         dpkg-query -W -f='${Package}\t${Version}\n' > /opt/cosim/image-packages.tsv
         "{{ rocm_path }}/bin/hipcc" --version > /opt/cosim/hipcc-version.txt
-        cd /usr/lib/firmware/amdgpu
-        sha256sum ip_discovery.bin gc_12_1_0_imu.bin > /opt/cosim/firmware-sha256.txt
       changed_when: false
 
     - name: Disable cloud-init in the finished vHost
@@ -214,12 +217,6 @@
         owner: root
         group: root
         mode: "0644"
-
-    - name: Enable delayed MI455X initialization at boot
-      ansible.builtin.systemd_service:
-        name: cosim-gpu-initialize.service
-        enabled: true
-        daemon_reload: true
 
     - name: Remove the staged ROCm package files
       ansible.builtin.file:

@@ -76,7 +76,7 @@ host-only 机器
 .. code-block:: bash
 
    # 只校验与预览
-   just run-cli validate resources/machines/host-only.yaml
+   just check-topology resources/machines/host-only.yaml
    just run-topology resources/machines/host-only.yaml --dry-run
    # 运行 1 秒后结束会话（主机处于暂停状态）
    just run-topology-dev resources/machines/host-only.yaml --run-for 1

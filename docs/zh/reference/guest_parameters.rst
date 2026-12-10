@@ -219,7 +219,7 @@ IP block mask
 初始化顺序
 ----------
 
-``cosim-gpu-initialize.service`` 在客户机启动时执行一次 ``/usr/local/bin/cosim-gpu-initialize.sh``，顺序如下：
+运行时由设备配方 ``resources/devices/gpu/mi300x/device.toml`` 的 ``[guest]`` 注入 ``initialize.sh`` 与固件目录（``$COSIM_DEVICE_DIR``），初始化顺序如下：
 
 .. list-table::
    :header-rows: 1
@@ -227,22 +227,20 @@ IP block mask
    * - 步骤
      - 动作
    * - 1
-     - 设置 ``LD_LIBRARY_PATH``、``HSA_ENABLE_INTERRUPT=0``、``HCC_AMDGPU_TARGET=gfx942``
+     - 从 ``$COSIM_DEVICE_DIR`` 将 ``mi300.rom`` 写入 ``/dev/mem`` 的 ``0xC0000``\ （x86_64）
    * - 2
-     - 把 ``mi300.rom`` 写入 ``/dev/mem`` 的 ``0xC0000``
+     - 将 ``$COSIM_DEVICE_DIR/mi300_discovery`` 安装到 ``/usr/lib/firmware/amdgpu/`` 并链接为 ``ip_discovery.bin``
    * - 3
-     - 把 ``mi300_discovery`` 链接为 ``ip_discovery.bin``
+     - 删除内核命令行与 ``/etc/modprobe.d/`` 留下的运行时 ``amdgpu`` blacklist
    * - 4
-     - 删除内核命令行留下的运行时 ``modprobe.blacklist``
-   * - 5
      - 执行带上述参数的 ``modprobe amdgpu``，失败时回退到 ``insmod`` DKMS 模块
-   * - 6
+   * - 5
      - 检查每个 AMD PCI 设备都有对应 DRM card，否则以非零状态退出
 
 校验与来源
 ----------
 
-``tests/test_modprobe_params.sh`` 检查镜像 recipe 中的 ``cosim_gpu_initialize.sh``，要求每处 ``modprobe``/``insmod`` 都包含上述六个参数：
+``tests/test_modprobe_params.sh`` 检查 ``resources/devices/gpu/mi300x/initialize.sh``，要求每处 ``modprobe``/``insmod`` 都包含上述六个参数：
 
 .. code-block:: bash
 
@@ -250,11 +248,9 @@ IP block mask
 
 参数定义来源：
 
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/cosim_gpu_initialize.sh``：客户机初始化脚本与默认参数。
+- ``resources/devices/gpu/mi300x/initialize.sh``：客户机初始化脚本与默认参数。
 
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/cosim-gpu-initialize.service``：开机执行单元。
-
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/provision.yml``：ROM、discovery 固件与 DKMS 模块的安装位置。
+- ``resources/devices/gpu/mi300x/device.toml``：声明 ``[guest]`` 初始化脚本与固件文件来源。
 
 - ``tests/test_modprobe_params.sh``：参数集合的回归检查。
 

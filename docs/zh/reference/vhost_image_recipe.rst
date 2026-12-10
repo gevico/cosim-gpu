@@ -169,17 +169,15 @@ openRuyi 配方还将 systemd 的默认设备等待期限设为 180 秒，以容
 设备发现；回归测试的启动等待上限仍为 300 秒。该设置保留设备依赖，设备缺失时
 仍会超时。
 
-配方自带的脚本、服务和配置直接放在 ``files/``，通过
-``{{ playbook_dir }}/files/<文件名>`` 引用。构建器会记录配方源文件和声明输入的内容，
-输入变化后重新判断已有镜像是否可以复用。
+每个 provisioning 输入都需要在 ``[provision.files]`` 中声明，并通过
+``{{ cosim_provision_files.<name> }}`` 引用。构建器对配方、playbook 与显式文件计算指纹，
+回归配置和客户机测试准备不使镜像构建失效。声明的配方内文件随 playbook 暂存，
+共享文件可以来自工作区的其他目录。
 
-仓库中的 ROCm 7.0 配方通过 ``[provision.files]`` 引用
-``third_party/gem5-resources/src/x86-ubuntu-gpu-ml/files/`` 下的
-``mi200.rom``、``mi300.rom``、``mi300_discovery`` 和 ``mi350_discovery``。
-这些文件由 ``gem5-resources`` 子模块提供，配方负责声明输入和安装位置。
-MI300X 设备模板、ROM 测试和回归记录使用同一份子模块中的 ``mi300.rom``。
-``just build-disk``、``just build-rocm-assets`` 和 ``just test-cosim-vfio-user``
-会先初始化该子模块；``just build-gpu-app`` 也从其中读取 GPU 程序源码。
+镜像自身的发行版配置（如 ``serial-getty-override.conf``）放在 ``files/``；
+设备身份、模型固件和初始化脚本由 ``resources/devices/`` 中的 ``device.toml``\ （``[guest]``）声明，
+在运行期注入，不再打包进 OS 镜像。
+``just build-image <recipe-id>`` 从配方声明推导并初始化所需的源码模块。
 
 导出文件：result
 ~~~~~~~~~~~~~~~~
@@ -421,10 +419,10 @@ vHost 直接选择配方：
 
 .. code-block:: bash
 
-   just ci-rocm-assets list
-   just ci-rocm-assets inspect <配方标识>
-   just ci-rocm-assets validate <配方标识>
-   just ci-rocm-assets build <配方标识>
+   just image list
+   just image inspect <配方标识>
+   just image validate <配方标识>
+   just image build <配方标识>
 
 ``inspect`` 读取当前配置和缓存状态；``validate`` 检查 Packer 与 Ansible 配置；
 ``build`` 构建镜像，或复用通过输入和完整性检查的现有镜像。

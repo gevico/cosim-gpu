@@ -132,7 +132,7 @@ fn run_dry_run_displays_image_and_launch_plan_without_writing_outputs() {
     fs::write(
         &topology,
         format!(
-            "version: 1\nimports: [{}]\nmachines:\n  - id: m0\n    vhost: {{use: vhost-x86-rocm}}\n",
+            "version: 1\nimports: [{}]\nmachines:\n  - id: m0\n    vhost: {{use: vhost-x86, image: ubuntu/24.04/x86_64/rocm/7.0, root_bus: virtio, cmdline: 'console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu'}}\n",
             resources().join("vhosts/qemu.yaml").display(),
         ),
     )
@@ -172,6 +172,33 @@ fn run_dry_run_displays_image_and_launch_plan_without_writing_outputs() {
     assert_eq!(
         directory_entries(&verification_cache),
         verification_cache_before
+    );
+}
+
+#[test]
+fn run_dry_run_still_checks_non_image_assets_when_image_is_unready() {
+    let root = directory();
+    let missing_disk = root.path().join("missing-data.qcow2");
+    let topology = root.path().join("topology.yaml");
+    fs::write(
+        &topology,
+        format!(
+            "version: 1\nimports: [{}]\nmachines:\n  - id: m0\n    vhost:\n      use: vhost-x86\n      image: ubuntu/24.04/x86_64/rocm/7.0\n      root_bus: virtio\n      cmdline: 'console=ttyS0 root=/dev/vda1 rw'\n      disks:\n        - id: data\n          path: {}\n          format: qcow2\n          bus: virtio\n",
+            resources().join("vhosts/qemu.yaml").display(),
+            missing_disk.display(),
+        ),
+    )
+    .unwrap();
+    let args = [
+        OsString::from("run"),
+        topology.into(),
+        OsString::from("--dry-run"),
+    ];
+    let (status, output) = Launcher::start(root.path(), &args, Stdio::null()).finish();
+    assert!(!status.success(), "{output:#?}");
+    assert!(
+        output.iter().any(|line| line.contains("missing disk")),
+        "{output:#?}"
     );
 }
 

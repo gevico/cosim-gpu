@@ -5,7 +5,10 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
+import time
+import urllib.parse
 import uuid
 
 from .bundle import (
@@ -18,6 +21,7 @@ from .bundle import (
     write_manifest,
 )
 from .errors import ImageError
+from .fingerprint import sha256_file
 from .identity import (
     input_fingerprint,
     missing_inputs,
@@ -45,13 +49,15 @@ def inspect_recipe(
     identifier: str,
     *,
     cache_verification: bool = False,
+    runtime: bool = False,
 ) -> dict:
     root = workspace.resolve()
     recipe = load_recipe(root, identifier)
     output = recipe.output_path(root)
     fingerprint = None
-    status = "build-required"
+    status = "missing" if runtime else "build-required"
     reasons: list[str] = []
+    warnings: list[str] = []
     cached_manifest = None
     if output.exists() or output.is_symlink():
         try:
@@ -61,15 +67,21 @@ def inspect_recipe(
                 output,
                 use_stamp=True,
                 write_stamp=cache_verification,
+                match_recipe=not runtime,
             )
-            reasons.extend(
-                reusable_input_issues(root, recipe, cached_manifest["inputs"])
+            input_issues = reusable_input_issues(
+                root, recipe, cached_manifest["inputs"]
             )
+            if runtime:
+                warnings.extend(input_issues)
+            else:
+                reasons.extend(input_issues)
             status = "rebuild-required" if reasons else "ready"
-        except (OSError, ValueError, ImageError) as error:
-            status = "rebuild-required"
+        except (OSError, ValueError, ImageError,
+                subprocess.CalledProcessError) as error:
+            status = "invalid" if runtime else "rebuild-required"
             reasons.append(str(error))
-    if status != "ready":
+    if status != "ready" and not runtime:
         missing = missing_inputs(root, recipe)
         tools, missing_tools = inspect_toolchain(root, recipe)
         missing.extend(missing_tools)
@@ -83,6 +95,11 @@ def inspect_recipe(
             "input_key": cached_manifest["input_key"],
             "inputs": cached_manifest["inputs"],
         }
+    disk_format = recipe.disk_format
+    kernel_file = recipe.kernel_file
+    if runtime and status == "ready" and cached_manifest is not None:
+        disk_format = cached_manifest["disk_format"]
+        kernel_file = cached_manifest.get("kernel", kernel_file)
     return {
         "recipe": {
             "id": recipe.identifier,
@@ -95,14 +112,22 @@ def inspect_recipe(
         "status": status,
         "input_key": fingerprint["input_key"] if fingerprint else None,
         "inputs": fingerprint["inputs"] if fingerprint else None,
+        "disk_sha256": (
+            cached_manifest["files"]["disk"]["sha256"]
+            if status == "ready" and cached_manifest else None
+        ),
+        "built_at": (
+            cached_manifest.get("built_at")
+            if status == "ready" and cached_manifest else None
+        ),
         "artifact_directory": str(output),
         "disk": str(output / "disk"),
-        "disk_format": recipe.disk_format,
+        "disk_format": disk_format,
         "kernel": (
-            str(output / recipe.kernel_file)
-            if recipe.kernel_file else None
+            str(output / kernel_file) if kernel_file else None
         ),
         "reasons": reasons,
+        "warnings": warnings,
         "commands": [
             ["scripts/host/cosim-image", "validate", recipe.identifier],
             ["scripts/host/cosim-image", "build", recipe.identifier],
@@ -257,6 +282,7 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
         logs = stage / "logs"
         logs.mkdir()
         staged_recipe = stage_recipe(root, recipe, stage / "recipe")
+        base_image = ensure_base_image(root, recipe)
         environment = packer_environment(root, tools.qemu_img, stage)
         key_directory, private_key, public_key = create_temporary_ssh_keypair(
             root
@@ -271,6 +297,7 @@ def build_recipe(workspace: Path, identifier: str) -> dict:
                 ansible_temp,
                 ssh_private_key_file=private_key,
                 ssh_public_key=public_key,
+                base_image=base_image,
             )
             variable_file = stage / "recipe.pkrvars.json"
             variable_file.write_text(
@@ -390,6 +417,104 @@ def _require_accelerator(recipe: ImageRecipe) -> None:
         raise ImageError(
             f"unsupported image builder accelerator: {recipe.accelerator}"
         )
+
+
+def ensure_base_image(
+    workspace: Path,
+    recipe: ImageRecipe,
+    *,
+    max_attempts: int = 10,
+) -> str:
+    """Download and verify remote base cloud images with resume and retry."""
+    url = recipe.base_url
+    if not url.startswith(("http://", "https://")):
+        return url
+    cache_dir = workspace / "build/cache/packer/base"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    suffix = Path(urllib.parse.urlparse(url).path).suffix or ".img"
+    target = cache_dir / f"{recipe.base_sha256}{suffix}"
+    partial = cache_dir / f"{recipe.base_sha256}{suffix}.part"
+    lock_path = (
+        workspace / "build/images/.locks" / f"base-{recipe.base_sha256}.lock"
+    )
+    with exclusive_lock(lock_path):
+        if target.is_file():
+            if sha256_file(target) == recipe.base_sha256:
+                print(f"Reusing cached base image: {target}")
+                return target.resolve().as_uri()
+            target.unlink()
+        curl = shutil.which("curl")
+        if curl is None:
+            raise ImageError("curl is required to download base images")
+        for attempt in range(1, max_attempts + 1):
+            if partial.is_file() and sha256_file(partial) == recipe.base_sha256:
+                os.replace(partial, target)
+                print(f"Reusing completed base image download: {target}")
+                return target.resolve().as_uri()
+            print(
+                f"Downloading base image (attempt {attempt}/{max_attempts}): "
+                f"{url}",
+                flush=True,
+            )
+            result = subprocess.run(
+                [
+                    curl,
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                    "--continue-at",
+                    "-",
+                    "--connect-timeout",
+                    "30",
+                    "--speed-time",
+                    "120",
+                    "--speed-limit",
+                    "1024",
+                    "--output",
+                    str(partial),
+                    url,
+                ],
+                text=True,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if result.returncode == 0 and partial.is_file():
+                digest = sha256_file(partial)
+                if digest == recipe.base_sha256:
+                    os.replace(partial, target)
+                    return target.resolve().as_uri()
+                partial.unlink(missing_ok=True)
+                detail = (
+                    f"checksum mismatch: expected {recipe.base_sha256}, "
+                    f"got {digest}"
+                )
+            else:
+                detail = (
+                    result.stderr.strip()
+                    or f"curl exited with status {result.returncode}"
+                )
+                if result.returncode == 33 or "416" in detail:
+                    if (
+                        partial.is_file()
+                        and sha256_file(partial) == recipe.base_sha256
+                    ):
+                        os.replace(partial, target)
+                        return target.resolve().as_uri()
+                    partial.unlink(missing_ok=True)
+            if attempt == max_attempts:
+                raise ImageError(
+                    f"failed to download base image {url}: {detail}"
+                )
+            delay = min(30, 2 ** attempt)
+            print(
+                f"Base image download interrupted ({detail}); "
+                f"resuming in {delay}s",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def _ensure_toolchain(root: Path) -> tuple[Path, Path]:

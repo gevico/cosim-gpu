@@ -219,7 +219,7 @@ Bit layout of ``0x67``:
 Initialization order
 --------------------
 
-``cosim-gpu-initialize.service`` runs ``/usr/local/bin/cosim-gpu-initialize.sh`` once at guest boot, in this order:
+At runtime, ``resources/devices/gpu/mi300x/device.toml`` injects ``initialize.sh`` and firmware assets via ``[guest]`` into ``$COSIM_DEVICE_DIR``, running in this order:
 
 .. list-table::
    :header-rows: 1
@@ -227,22 +227,20 @@ Initialization order
    * - Step
      - Action
    * - 1
-     - export ``LD_LIBRARY_PATH``, ``HSA_ENABLE_INTERRUPT=0`` and ``HCC_AMDGPU_TARGET=gfx942``
+     - write ``$COSIM_DEVICE_DIR/mi300.rom`` to ``0xC0000`` through ``/dev/mem`` (x86_64)
    * - 2
-     - write ``mi300.rom`` to ``0xC0000`` through ``/dev/mem``
+     - install ``$COSIM_DEVICE_DIR/mi300_discovery`` under ``/usr/lib/firmware/amdgpu/`` and link it as ``ip_discovery.bin``
    * - 3
-     - link ``mi300_discovery`` as ``ip_discovery.bin``
+     - remove the runtime ``amdgpu`` blacklist left by the kernel command line and ``/etc/modprobe.d/``
    * - 4
-     - remove the runtime ``modprobe.blacklist`` left by the kernel command line
-   * - 5
      - run ``modprobe amdgpu`` with the parameters above, falling back to ``insmod`` of the DKMS module
-   * - 6
+   * - 5
      - check that every AMD PCI device has a DRM card and exit non-zero otherwise
 
 Verification and sources
 ------------------------
 
-``tests/test_modprobe_params.sh`` checks the image recipe's ``cosim_gpu_initialize.sh`` and requires every ``modprobe`` or ``insmod`` line to carry the six parameters:
+``tests/test_modprobe_params.sh`` checks ``resources/devices/gpu/mi300x/initialize.sh`` and requires every ``modprobe`` or ``insmod`` line to carry the six parameters:
 
 .. code-block:: bash
 
@@ -250,11 +248,9 @@ Verification and sources
 
 Sources of the definitions:
 
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/cosim_gpu_initialize.sh``: guest initialization script and default parameters.
+- ``resources/devices/gpu/mi300x/initialize.sh``: guest initialization script and default parameters.
 
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/files/cosim-gpu-initialize.service``: boot-time unit.
-
-- ``resources/images/recipes/ubuntu/24.04/x86_64/rocm/7.0/provision.yml``: installed locations of the ROM, discovery firmware and DKMS module.
+- ``resources/devices/gpu/mi300x/device.toml``: declares ``[guest]`` initialization script and firmware sources.
 
 - ``tests/test_modprobe_params.sh``: regression check for the parameter set.
 

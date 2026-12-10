@@ -28,7 +28,6 @@ Cosim Launcher 是仓库中的 Rust 程序 ``cosim``\ ，它读取 YAML 拓扑�
    session_lifecycle
    rust_workspace
    debugging_sessions
-   legacy_launcher
 
 推荐阅读路径
 -------------
@@ -36,7 +35,6 @@ Cosim Launcher 是仓库中的 Rust 程序 ``cosim``\ ，它读取 YAML 拓扑�
 - 第一次使用：先读 :doc:`cli`\ ，再按 :doc:`yaml_pipeline`\ 理解输入文档如何变成计划。
 - 排查启动或关闭失败：:doc:`session_lifecycle`\ 与 :doc:`debugging_sessions`\ 。
 - 修改启动器代码：:doc:`rust_workspace`\ 给出 crate 划分和适配器扩展点。
-- 仍在用旧脚本：:doc:`legacy_launcher`\ 说明遗留路径及其边界。
 
 相关章节
 ---------

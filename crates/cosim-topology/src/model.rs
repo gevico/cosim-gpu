@@ -12,7 +12,7 @@ use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::adapter::{Adapter, CommandTemplate};
+use crate::adapter::{CommandTemplate, TemplateDevice};
 use crate::size::ByteSize;
 
 /// A topology whose references, identifiers and resource declarations are valid.
@@ -24,6 +24,8 @@ use crate::size::ByteSize;
 pub struct Topology {
     /// Canonical path of the loaded document.
     pub source: PathBuf,
+    /// Topology documents read during import and template resolution.
+    pub inputs: Vec<PathBuf>,
     /// Expanded machine instances in declaration order.
     pub machines: Vec<Machine>,
 }
@@ -39,8 +41,10 @@ impl Topology {
 }
 
 /// A name of 1 to 48 ASCII letters, digits, underscores or hyphens.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(transparent)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, JsonSchema, Serialize,
+)]
+#[serde(try_from = "String", into = "String")]
 pub struct Identifier(String);
 
 impl Identifier {
@@ -65,6 +69,20 @@ impl Identifier {
     /// Returns the identifier without ASCII case distinctions.
     pub(crate) fn folded(&self) -> String {
         self.0.to_ascii_lowercase()
+    }
+}
+
+impl TryFrom<String> for Identifier {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        Self::new(value)
+    }
+}
+
+impl From<Identifier> for String {
+    fn from(value: Identifier) -> Self {
+        value.0
     }
 }
 
@@ -114,6 +132,8 @@ pub struct Program {
 #[non_exhaustive]
 #[derive(Clone, Debug, Serialize)]
 pub struct Vhost {
+    /// Simulator used to implement this vHost.
+    pub model: DeviceModel,
     /// Name of the vHost adapter kind.
     pub kind: String,
     /// Command template that renders the QEMU arguments.
@@ -244,17 +264,8 @@ pub enum DiskMode {
     Direct,
 }
 
-/// Simulators that implement device models.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DeviceModel {
-    /// gem5.
-    Gem5,
-    /// rocjitsu.
-    Rocjitsu,
-    /// QEMU.
-    Qemu,
-}
+/// The recipe identifier of a simulator implementing a device model.
+pub type DeviceModel = Identifier;
 
 /// Roles that an adapter kind can fill.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -264,6 +275,53 @@ pub enum Role {
     Device,
     /// The QEMU vHost process.
     Vhost,
+}
+
+/// How a supervised session ends a machine running this device.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShutdownMode {
+    /// Terminate the session via the launcher lifeline once workloads finish.
+    #[default]
+    Lifeline,
+    /// Power off the guest OS cleanly before stopping the launcher.
+    Poweroff,
+}
+
+/// Hardware compute properties exported by a device identity.
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compute {
+    /// Target GPU/accelerator ISA regex or name reported by guest tools.
+    pub isa: Option<String>,
+    /// Compiler flags used to target this device's ISA.
+    pub hipflags: Option<String>,
+}
+
+/// Guest-side runtime initialization contract owned by a device.
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceGuest {
+    /// Initialization script executed inside the guest to bind the device.
+    pub initialize: Option<PathBuf>,
+    /// Named host files staged alongside the initialization script at runtime.
+    #[serde(default)]
+    pub files: BTreeMap<String, PathBuf>,
+    /// Environment variables cleared in the guest for this device.
+    #[serde(default)]
+    pub unset: Vec<String>,
+}
+
+/// Host checks belonging to a concrete device implementation.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelChecks {
+    /// Command argument arrays executed in the selected development environment.
+    #[serde(default)]
+    pub commands: Vec<Vec<String>>,
+    /// Workspace file or source directory dependencies needed by these checks.
+    #[serde(default)]
+    pub sources: Vec<PathBuf>,
 }
 
 /// A device process.
@@ -279,15 +337,23 @@ pub struct Device {
     /// Simulator that implements the device.
     pub model: DeviceModel,
     /// Launch contract.
-    pub adapter: Adapter,
+    pub adapter: TemplateDevice,
     /// Executable and environment.
     pub program: Program,
     /// Device-private regions in the machine memory pool.
     pub regions: Vec<MemoryRegion>,
     /// PCI identity reported by the model.
     pub pci: Pci,
+    /// Hardware compute target properties.
+    pub compute: Compute,
+    /// Guest-side runtime initialization inputs.
+    pub guest: DeviceGuest,
+    /// Shutdown mode expected by the simulator implementing this device.
+    pub shutdown: ShutdownMode,
     /// Guest configuration suggested by the device.
     pub guest_hints: GuestHints,
+    /// Checks declared by the selected device implementation.
+    pub checks: ModelChecks,
 }
 
 /// A device-private region in the machine memory pool.
@@ -320,8 +386,6 @@ pub struct Pci {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuestHints {
-    /// Driver load command recorded in the plan.
-    pub modprobe: Option<String>,
     /// Kernel command-line text appended for direct boot.
     pub cmdline: Option<String>,
 }

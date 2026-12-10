@@ -58,10 +58,10 @@ Run the following before committing or updating a pull request:
 
 .. code-block:: bash
 
-   just check
+   just check-all
 
 This runs ``just check-patch``, ShellCheck, ``just check-maintainers`` and
-``just check-cosim``. Each can also be run on its own:
+``just check-rust``. Each can also be run on its own:
 
 .. code-block:: bash
 

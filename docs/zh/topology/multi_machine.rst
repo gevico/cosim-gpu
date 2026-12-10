@@ -82,8 +82,8 @@ count 展开
 .. code-block:: bash
 
    # 只查看结构，不启动进程
-   just run-cli graph resources/clusters/cluster-4x8.yaml
-   just run-cli validate resources/clusters/cluster-4x8.yaml
+   just export mermaid resources/clusters/cluster-4x8.yaml
+   just check-topology resources/clusters/cluster-4x8.yaml
    # 启动多机会话
    just run-topology resources/clusters/tcg-pair.yaml --run-for 5
 

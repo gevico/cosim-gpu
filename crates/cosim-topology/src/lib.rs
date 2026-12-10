@@ -18,16 +18,18 @@ mod resolve;
 mod size;
 
 pub use adapter::{
-    Adapter, CommandTemplate, DeviceContext, Launch, Probe, QemuDevice, TemplateDevice,
-    VhostContext, VhostDevice, VhostDisk,
+    CommandTemplate, DeviceContext, Launch, Probe, TemplateDevice, VhostContext, VhostDevice,
+    VhostDisk,
 };
 pub use graph::graph;
 pub use layout::{DeviceRegions, GuestRange, MemoryLayout, PageSize, Region};
-pub use loader::{load, load_with_workspace};
+pub use loader::{load, load_overlays, load_with_overlays, load_with_workspace, workspace_root};
 pub use model::{
-    Device, DeviceModel, DirectBoot, Disk, DiskBus, DiskFormat, DiskMode, GuestHints, Identifier,
-    ImageRecipe, Machine, MemoryRegion, Pci, Program, Role, SerialReady, Topology, Vhost,
+    Compute, Device, DeviceGuest, DeviceModel, DirectBoot, Disk, DiskBus, DiskFormat, DiskMode,
+    GuestHints, Identifier, ImageRecipe, Machine, MemoryRegion, ModelChecks, Pci, Program, Role,
+    SerialReady, ShutdownMode, Topology, Vhost,
 };
+pub use recipe::{ImageSpec, load_image_recipe};
 pub use size::ByteSize;
 
 /// Adds the verified kernel and root disk selected by one vHost image recipe.

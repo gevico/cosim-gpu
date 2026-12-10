@@ -56,8 +56,6 @@ SDMA 和中断路径在 gem5 中按时序建模。性能仿真回答“耗时与
   verdict 与 ``clean`` 都在一个运行时里实现。
 - 项目 crate 继承 ``unsafe_code = forbid``；拓扑、运行时与 CLI 分成三个 crate，
   便于替换或扩展。
-- 遗留 shell launcher 仍保留给旧流程，详细说明见
-  :ref:`遗留 shell launcher <launcher-legacy>`。
 
 为什么由机器直接拥有 vHost
 ---------------------------------
@@ -84,4 +82,3 @@ SDMA 和中断路径在 gem5 中按时序建模。性能仿真回答“耗时与
 - :doc:`vfio_user`
 - :doc:`memory_model`
 - :ref:`Cosim Launcher 介绍 <launcher-index>`
-- :ref:`遗留 shell launcher <launcher-legacy>`

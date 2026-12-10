@@ -50,7 +50,7 @@ QEMU 作为 device model
 源码与依据
 -----------
 
-- 适配器实现：``crates/cosim-topology/src/adapter/qemu_device.rs``\ 。
+- 模板适配器实现：``crates/cosim-topology/src/adapter/template.rs``\ 。
 - 示例设备模板：``resources/devices/pci/qemu-edu.yaml``\ 。
 - QEMU vfio-user server：``third_party/qemu/hw/remote/vfio-user-obj.c``\ 。
 - edu 设备：``third_party/qemu/hw/misc/edu.c``\ 。

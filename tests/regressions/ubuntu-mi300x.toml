@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
+machine = "resources/machines/single-gpu.yaml"
+overlays = ["overlays/mi300x-ci.yaml"]
+suite = "hip"

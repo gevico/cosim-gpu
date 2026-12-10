@@ -2,8 +2,10 @@
 
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import os
+import platform
 import runpy
 import shutil
 import subprocess
@@ -15,10 +17,92 @@ from unittest.mock import patch
 
 import yaml
 
-from resources.device_simulators.recipe import load_recipe
+from resources.simulators.recipe import load_recipe
+from resources.simulators.builder import build_recipe
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNNER = ROOT / "resources/device_simulators/gem5/run.py"
+RUNNER = ROOT / "resources/simulators/gem5/run.py"
+
+
+class BackendBuildContractTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.workspace = Path(temporary.name)
+        self.directory = self.workspace / "resources/simulators/tt-fixture"
+        self.directory.mkdir(parents=True)
+        (self.workspace / "third_party/tt-fixture").mkdir(parents=True)
+        (self.directory / "recipe.toml").write_text(
+            'schema = 1\n[source]\npath = "third_party/tt-fixture"\n'
+            '[build]\nentry = "build.py"\nconfig = "Release"\n'
+            'binary = "device-model"\n[runtime]\nentry = "run.py"\n'
+        )
+        (self.directory / "run.py").write_text("# fixture runtime\n")
+        (self.directory / "build.py").write_text(
+            "import json\n"
+            "def build(recipe, output, jobs, arguments, targets):\n"
+            "    output.mkdir(parents=True, exist_ok=True)\n"
+            "    (output / recipe.binary).write_text('built model')\n"
+            "    (output / 'build.json').write_text(json.dumps({\n"
+            "        'source': str(recipe.source), 'jobs': jobs,\n"
+            "        'arguments': arguments, 'config': recipe.config}))\n"
+        )
+
+    def test_recipe_declared_builder_needs_no_backend_registration(self):
+        recipe = load_recipe(self.workspace, "tt-fixture")
+        build_recipe(
+            recipe, "build/tt-fixture/native/Release", 3, ["--fixture-option"]
+        )
+        output = self.workspace / "build/tt-fixture/native/Release/build.json"
+        self.assertEqual(
+            json.loads(output.read_text()),
+            {
+                "source": str(self.workspace / "third_party/tt-fixture"),
+                "jobs": 3,
+                "arguments": ["--fixture-option"],
+                "config": "Release",
+            },
+        )
+
+    def test_public_builder_does_not_require_another_backend_recipe(self):
+        shutil.copytree(
+            ROOT / "resources",
+            self.workspace / "resources",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        shutil.rmtree(self.workspace / "resources/simulators/gem5")
+        shutil.copy2(ROOT / "justfile", self.workspace / "justfile")
+        ci_just = self.workspace / "scripts/ci/ci.just"
+        ci_just.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/ci/ci.just", ci_just)
+        helper = self.workspace / "scripts/host/dev.sh"
+        helper.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts/host/dev.sh", helper)
+        result = subprocess.run(
+            ["just", "build-simulator", "tt-fixture", "1"],
+            cwd=self.workspace,
+            env={**os.environ, "COSIM_ENV": "host"},
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        built = (
+            self.workspace
+            / "build/tt-fixture"
+            / platform.machine()
+            / "Release/device-model"
+        )
+        self.assertEqual(built.read_text(), "built model")
+
+    def test_build_entry_cannot_escape_its_backend_directory(self):
+        outside = self.workspace / "outside.py"
+        outside.write_text("raise AssertionError('must not execute')\n")
+        entry = self.directory / "build.py"
+        entry.unlink()
+        entry.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "escapes"):
+            load_recipe(self.workspace, "tt-fixture")
 
 
 class SimulatorRecipeTests(unittest.TestCase):
@@ -46,9 +130,9 @@ class SimulatorRecipeTests(unittest.TestCase):
     def test_unknown_fields_and_escaping_source_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
-            target = workspace / "resources/device_simulators/gem5"
+            target = workspace / "resources/simulators/gem5"
             target.mkdir(parents=True)
-            source = ROOT / "resources/device_simulators/gem5/recipe.toml"
+            source = ROOT / "resources/simulators/gem5/recipe.toml"
             for text in (
                 source.read_text() + '\nunknown = "value"\n',
                 source.read_text().replace("third_party/gem5", "../outside"),
@@ -85,66 +169,6 @@ class SimulatorRecipeTests(unittest.TestCase):
                         {"__file__": script_path, "__name__": "__m5_main__"},
                     )
                 self.assertEqual(raised.exception.args, (expected,))
-
-
-@unittest.skipUnless(shutil.which("just"), "requires just")
-class LegacyRecipeDefaultsTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.workspace = Path(temporary.name)
-        for name in (
-            "justfile",
-            "scripts/host/cosim_launch.sh",
-            "scripts/host/cosim_lib.sh",
-            "resources/devices/gpu/mi300x/gem5.yaml",
-        ):
-            target = self.workspace / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, target)
-        shutil.copytree(
-            ROOT / "resources/device_simulators",
-            self.workspace / "resources/device_simulators",
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
-        self.profile = (
-            self.workspace / "resources/devices/gpu/mi300x/gem5.yaml"
-        )
-        self.recipe = yaml.safe_load(self.profile.read_text())
-
-    def help(self):
-        return subprocess.run(
-            ["just", "--justfile", str(self.workspace / "justfile"),
-             "run-launch", "--help"],
-            cwd=self.workspace,
-            env=dict(os.environ, COSIM_RUN_ID="recipe-defaults-test",
-                     COSIM_HOST_ARCH="x86_64",
-                     GEM5_BUILD_DIR="build/gem5/x86_64/VEGA_X86"),
-            capture_output=True, text=True, timeout=20,
-        )
-
-    def test_help_tracks_device_recipe_defaults(self):
-        for cus, size in ((7, "4GiB"), (13, "8GiB")):
-            with self.subTest(cus=cus, size=size):
-                recipe = self.recipe["recipe"]
-                recipe["parameters"]["num_compute_units"]["default"] = cus
-                recipe["defaults"]["memory_regions"][0]["size"] = size
-                self.profile.write_text(yaml.safe_dump(self.recipe))
-                result = self.help()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertRegex(
-                    result.stdout, rf"--num-cus N[^\n]*default: {cus}\)"
-                )
-                self.assertRegex(
-                    result.stdout, rf"--vram-size SIZE[^\n]*default: {size}\)"
-                )
-
-    def test_missing_recipe_defaults_fail_without_a_fallback(self):
-        del self.recipe["recipe"]["parameters"]["num_compute_units"]
-        self.profile.write_text(yaml.safe_dump(self.recipe))
-        result = self.help()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("num_compute_units", result.stderr)
 
 
 class Gem5RunnerTests(unittest.TestCase):
@@ -250,6 +274,46 @@ class Gem5RunnerTests(unittest.TestCase):
             ]), self.assertRaises(ValueError):
                 runpy.run_path(str(RUNNER), run_name="__m5_main__")
         self.assertEqual(self.m5.events, [])
+
+
+class RocjitsuModelTests(unittest.TestCase):
+    def test_runtime_combines_model_with_device_owned_pci_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "backend.yaml"
+            config.write_text("version: 1\nrecipe:\n  model: model.json\n")
+            (root / "device.toml").write_text(
+                "[pci]\nvendor_id=1\ndevice_id=23\n"
+            )
+            (root / "model.json").write_text(
+                '{"vm":{"gpu":{"device":{"label":"second-model"}}}}'
+            )
+            output = root / "session/selected-model.json"
+            runner = ROOT / "resources/simulators/rocjitsu/run.py"
+            arguments = [
+                str(runner),
+                "--model-config",
+                str(config),
+                "--output-config",
+                str(output),
+                "--vfio-socket",
+                "/model.sock",
+            ]
+            with patch.object(sys, "argv", arguments), patch(
+                "os.execvp"
+            ) as execute, patch.dict(
+                os.environ, {"COSIM_SIMULATOR_BINARY": "/model-implementation"}
+            ):
+                runpy.run_path(str(runner), run_name="__main__")
+            self.assertEqual(
+                json.loads(output.read_text())["vm"]["gpu"]["device"],
+                {"label": "second-model", "vendor_id": 1, "device_id": 23},
+            )
+            self.assertEqual(
+                execute.call_args.args[1][-4:],
+                ["--config", str(output), "--vfio-socket", "/model.sock"],
+            )
+            self.assertNotIn("vendor_id", (root / "model.json").read_text())
 
 
 if __name__ == "__main__":

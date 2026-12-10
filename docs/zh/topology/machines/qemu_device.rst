@@ -101,7 +101,7 @@ qemu-device 机器
    # 先构建带 vfio-user 支持的 QEMU
    just build-qemu
    # 校验与预览
-   just run-cli validate resources/machines/qemu-device.yaml --assets
+   just check-topology resources/machines/qemu-device.yaml --assets
    just run-topology resources/machines/qemu-device.yaml --dry-run
    # 冒烟运行，2 秒后结束
    just run-topology-dev resources/machines/qemu-device.yaml --run-for 2

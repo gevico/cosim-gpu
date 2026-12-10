@@ -67,8 +67,6 @@ Why a Rust launcher
   live in one runtime.
 - Project crates inherit ``unsafe_code = forbid``; topology, runtime and CLI
   are three crates that can be replaced or extended.
-- The legacy shell launcher is kept for legacy flows; see
-  :ref:`Legacy shell launcher <launcher-legacy>`.
 
 Why the machine owns its vHost
 ---------------------------------------------
@@ -101,4 +99,3 @@ Related pages
 - :doc:`vfio_user`
 - :doc:`memory_model`
 - :ref:`Cosim Launcher <launcher-index>`
-- :ref:`Legacy shell launcher <launcher-legacy>`

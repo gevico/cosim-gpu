@@ -101,7 +101,7 @@ Running this machine
    # Build QEMU with vfio-user support first
    just build-qemu
    # Validate and preview
-   just run-cli validate resources/machines/qemu-device.yaml --assets
+   just check-topology resources/machines/qemu-device.yaml --assets
    just run-topology resources/machines/qemu-device.yaml --dry-run
    # Smoke run for two seconds
    just run-topology-dev resources/machines/qemu-device.yaml --run-for 2

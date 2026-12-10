@@ -18,7 +18,7 @@ openRuyi RISC-V vHost
 
     just build-qemu 2 riscv64
     just build-gem5 1
-    just build-rocm-assets openruyi/2026.09/riscv64/rocm/7.2.4
+    just build-guest-image openruyi/2026.09/riscv64/rocm/7.2.4
 
 recipe 位于 ``resources/images/recipes/``，沿用 Ubuntu 的 Packer/Ansible 构建流程。
 校验基础镜像的 SHA-256 后，通过 openRuyi DNF 仓库安装原生 ROCm 7.2.4、hipcc、

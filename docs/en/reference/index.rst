@@ -21,7 +21,6 @@ and link here so that no table is maintained twice.
    files_and_artifacts
    gart_format
    known_issues
-   legacy_launcher_flags
 
 Recommended reading paths
 -------------------------
@@ -35,13 +34,15 @@ Recommended reading paths
 - Reproducing a build or checking version drift: start from
   :doc:`version_matrix`, then locate artifacts, logs and sources with
   :doc:`files_and_artifacts`.
-- Adding or reviewing a vHost image recipe: see :doc:`vhost_image_recipe` for
-  fields and artifacts, then :ref:`contrib-add-vhost-recipe` for the workflow.
+- Adding or reviewing a simulator or device recipe: see
+  :doc:`simulator_device_recipes` for fields and contracts, then
+  :ref:`contrib-add-simulator` for the workflow.
+- Adding or reviewing a vHost or image recipe: see :doc:`vhost_image_recipe`
+  for fields and artifacts, then :ref:`contrib-add-vhost-recipe` for the
+  workflow.
 - Debugging GPU address translation and GART tables: :doc:`gart_format` has
   the entry and register formats; the translation flow is in
   :ref:`sim-gem5-address-translation`.
-- Maintaining or comparing the legacy shell launcher:
-  :doc:`legacy_launcher_flags` is the only option table for that path.
 
 Canonical ownership
 -------------------
@@ -61,9 +62,12 @@ Canonical ownership
    * - :doc:`vhost_image_recipe`
      - vHost image recipe directories, fields, input identity and bundle format
      - ``resources/images/recipe.py``, ``identity.py``, ``bundle.py``
+   * - :doc:`simulator_device_recipes`
+     - Simulator and device recipe layout, build contract, runtime fields and checks
+     - ``resources/simulators/``, ``resources/devices/``, ``crates/cosim-topology/src/recipe.rs``
    * - :doc:`guest_parameters`
      - amdgpu module parameters, ROM write, kernel cmdline, IP block mask
-     - ``tests/test_modprobe_params.sh``, image recipe
+     - ``tests/test_modprobe_params.sh``, ``resources/devices/gpu/``
    * - :doc:`version_matrix`
      - Recorded versions, image tags and provenance
      - ``third_party/qemu/VERSION``, ``recipe.toml``, ``Cargo.toml``
@@ -76,9 +80,6 @@ Canonical ownership
    * - :doc:`known_issues`
      - Issue catalog organized by symptom, cause and fix
      - Historical issue records, driver and model behaviour
-   * - :doc:`legacy_launcher_flags`
-     - Corrected shell-launcher and gem5-config option tables
-     - ``scripts/host/cosim_launch.sh``, ``gem5.py``
 
 Related chapters
 ----------------

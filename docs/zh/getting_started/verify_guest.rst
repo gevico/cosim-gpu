@@ -8,22 +8,19 @@
 本页在客户机内确认 amdgpu 驱动与 ROCm 栈已就绪，并运行第一个 HIP 程序。
 驱动参数与手动恢复的完整说明见第 4 章，本页只走默认路径。
 
-自动初始化
-----------
+运行时设备初始化
+----------------
 
-客户机启动后，``cosim-gpu-initialize.service`` 自动执行以下步骤：
+OS 镜像保持设备无关，开机默认将 ``amdgpu`` 加入 blacklist。客户机启动后，按实际挂载设备执行
+``resources/devices/gpu/<device>/initialize.sh``\ （回归运行时自动通过 9p 注入并执行），
+以 MI300X 为例：
 
-1. 把 ``/root/roms/mi300.rom`` 写入物理地址 ``0xC0000`` 的 VGA ROM 区域；
-2. 把 ``mi300_discovery`` 链接为 ``ip_discovery.bin``；
-3. 移除 cmdline 的运行时 modprobe blacklist，然后用固定参数加载 amdgpu；
+1. 将 ``$COSIM_DEVICE_DIR/mi300.rom`` 写入物理地址 ``0xC0000`` 的 VGA ROM 区域；
+2. 将 ``$COSIM_DEVICE_DIR/mi300_discovery`` 安装到 ``/usr/lib/firmware/amdgpu/`` 并链接为 ``ip_discovery.bin``；
+3. 移除运行时 modprobe blacklist，然后用固定参数加载 ``amdgpu``；
 4. 检查每个 AMD PCI 设备都有对应的 DRM card，否则以非零状态退出。
 
-服务通常约 40 秒完成。检查状态：
-
-.. code-block:: bash
-
-   systemctl status cosim-gpu-initialize.service
-   journalctl -u cosim-gpu-initialize.service -b | tail -20
+手动在串口加载驱动前，先确保已执行初始化脚本或按 :ref:`sim-guest-driver` 完成 ROM 写入与 ``modprobe``。
 
 检查 GPU 与 ROCm
 ----------------

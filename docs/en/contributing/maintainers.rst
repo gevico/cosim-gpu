@@ -38,7 +38,7 @@ Then query it through just:
 
 .. code-block:: bash
 
-   just maint-paths scripts/host/cosim_launch.sh tests/   # areas for paths
+   just maint-paths scripts/host/dev.sh tests/       # areas for paths
    just maint-commits origin/main..                  # areas touched by commits
    just maint-areas                                  # all areas and maintainers
 

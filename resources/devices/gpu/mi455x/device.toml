@@ -5,3 +5,16 @@ schema = 1
 vendor_id = 0x1002
 device_id = 0x75c1
 rom = "resources/devices/gpu/mi455x/mi455x.rom"
+
+[compute]
+isa = "gfx1250(-strict)?"
+hipflags = "--offload-arch=gfx1250-strict -O2"
+
+[guest]
+initialize = "initialize.sh"
+unset = ["HSA_ENABLE_SDMA"]
+
+[guest.files]
+"amdgpu.conf" = "amdgpu.conf"
+"ip_discovery.bin" = "ip_discovery.bin"
+"gen_imu_metadata.py" = "gen_imu_metadata.py"

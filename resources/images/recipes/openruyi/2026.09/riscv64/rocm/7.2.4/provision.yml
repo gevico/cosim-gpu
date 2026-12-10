@@ -55,12 +55,6 @@
         - /usr/lib/firmware/amdgpu
         - /opt/cosim
 
-    - name: Install the model's MI300 discovery table
-      ansible.builtin.copy:
-        src: "{{ cosim_provision_files.mi300_discovery }}"
-        dest: /usr/lib/firmware/amdgpu/ip_discovery.bin
-        mode: "0644"
-
     - name: Install the three firmware blobs used by the modeled IP blocks
       ansible.builtin.get_url:
         url: >-
@@ -78,12 +72,12 @@
         - path: LICENSE.amdgpu
           sha256: 33c0ba2ed43918f2602cfb7274757ff62a6c743082aeeec78ad636ff74200faf
 
-    - name: Configure the amdgpu model parameters
+    - name: Defer amdgpu loading until device initialization
       ansible.builtin.copy:
-        dest: /etc/modprobe.d/cosim-gpu.conf
+        dest: /etc/modprobe.d/99-cosim-blacklist-amdgpu.conf
         mode: "0644"
         content: |
-          options amdgpu ip_block_mask=0x67 ppfeaturemask=0 dpm=0 audio=0 ras_enable=0 discovery=2
+          blacklist amdgpu
 
     - name: Configure native HIP compilation
       ansible.builtin.copy:

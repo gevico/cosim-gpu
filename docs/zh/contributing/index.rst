@@ -14,6 +14,7 @@
    :maxdepth: 1
 
    workflow
+   add_simulator
    add_vhost_recipe
    patch_check
    maintainers
@@ -25,7 +26,8 @@
 --------
 
 - 第一次提交：先读 :doc:`workflow`，再读 :doc:`patch_check`
-- 新增客户机发行版或镜像变体：阅读 :doc:`add_vhost_recipe`
+- 新增设备模拟器与设备配方：阅读 :doc:`add_simulator`
+- 新增 vHost 模板或无设备镜像配方：阅读 :doc:`add_vhost_recipe`
 - 修改 Rust 代码：补充阅读 :doc:`rust_guidelines`
 - 修改文档页面：阅读 :doc:`documentation`，并运行 ``just docs-check``
 - 需要知道由谁审查：查看 :doc:`maintainers`

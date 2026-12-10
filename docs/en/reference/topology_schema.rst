@@ -18,7 +18,11 @@ A topology contains reusable ``kinds`` and ``templates`` and one or more
 
    machines:
      - id: m0
-       vhost: {use: vhost-x86-rocm}
+       vhost:
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
        devices: [{use: mi300x}]
 
 ``vhost`` describes the QEMU virtual host, including how its operating system
@@ -126,8 +130,8 @@ Validate changes with:
 
 .. code-block:: bash
 
-   just run-cli schema
-   just run-cli validate resources/machines/single-gpu.yaml --assets
-   just check-cosim
+   just export schema
+   just check-topology resources/machines/single-gpu.yaml --assets
+   just check-rust
 
 See :ref:`ref-vhost-image-recipe` for image recipe fields.

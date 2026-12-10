@@ -38,18 +38,18 @@
      - 预留给 vHost 启动后运行的示例程序
      - 拓扑 YAML 存放在 ``resources/``
    * - ``scripts/``
-     - 构建、开发容器、launcher、测试运行器与镜像辅助脚本
-     - ``cosim_launch.sh`` 是遗留 shell launcher
+     - 构建、开发容器、补丁检查与镜像辅助脚本
+     - ``scripts/host/dev.sh``、``scripts/host/cosim-image``
    * - ``scripts/ci/``
-     - CI 生命周期、ROCm 回归、镜像与运行时产物工具
+     - CI 生命周期、回归运行器、镜像与运行时产物工具
      - 见 ``justfile`` 的 ``ci-*`` 与 ``scripts/ci/test_*.py`` recipe
    * - ``resources/images/recipes/``
-     - 客户机镜像 recipe（Packer 模板与 Ansible playbook）
-     - 唯一 recipe：``ubuntu/24.04/x86_64/rocm/7.0/``
+     - 无设备依赖的客户机 OS 镜像配方（Packer 与 Ansible）
+     - 例如 ``ubuntu/24.04/x86_64/rocm/7.0``、``ubuntu/24.04/x86_64/rocm/10.3``、``openruyi/2026.09/riscv64/rocm/7.2.4``
    * - ``third_party/gem5/src/dev/amdgpu/``
      - MI300X 设备模型、vfio-user 服务端、GART/PM4/SDMA/IH
      - gem5 子模块内容
-   * - ``resources/device_simulators/gem5/``
+   * - ``resources/simulators/gem5/``
      - gem5 构建配方和通用执行入口
      - ``run.py`` 加载选定的设备配置
    * - ``resources/devices/gpu/mi300x/``
@@ -86,14 +86,14 @@
      - ``build/gem5/<arch>/VEGA_X86/gem5.opt``
      - ``just build-gem5``
    * - 客户机内核
-     - ``build/rocm-local-installed/kernel``
-     - ``just build-disk``
+     - ``build/images/<recipe-id>/<result.kernel>``
+     - ``just build-image <recipe-id>``
    * - 客户机磁盘
-     - ``build/rocm-local-installed/disk`` （约 55 GB）
-     - ``just build-disk``
-   * - ROCm asset bundle
-     - ``build/rocm-assets/`` （内核、磁盘、``manifest.json`` 等）
-     - ``just build-rocm-assets``
+     - ``build/images/<recipe-id>/disk``
+     - ``just build-image <recipe-id>``
+   * - Guest image bundle
+     - ``build/images/<recipe-id>/`` （内核、磁盘、``manifest.json`` 等）
+     - ``just build-image <recipe-id>``
    * - Rust launcher
      - ``build/cargo/{host,container}/release/cosim``
      - ``just build-cosim``
@@ -130,32 +130,27 @@
    * - ``~/.cache/cosim-gpu/disk-locks``
      - 共享的磁盘镜像租约锁目录（``COSIM_DISK_LOCK_DIR``）
      - 锁文件在会话结束后保留
-   * - ``artifacts/standalone/<run-id>/``
-     - 遗留 shell launcher 捕获的诊断产物目录
-     - 由 launcher 清理流程管理
 
 客户机镜像内文件
 ----------------
 
-客户机镜像由唯一的 recipe 构建，驱动初始化依赖以下文件。
+OS 镜像保持设备无关，仅安装系统、软件栈和通用配置；具体设备的 ROM、discovery 固件与初始化脚本在运行时由 ``device.toml`` 的 ``[guest]`` 声明并注入。
 
 .. list-table::
    :header-rows: 1
 
    * - 路径（客户机内）
      - 用途
-   * - ``/root/roms/mi300.rom``
-     - VGA BIOS ROM 二进制，由 ``dd`` 写入 ``0xC0000``
-   * - ``/usr/lib/firmware/amdgpu/mi300_discovery``
-     - IP discovery 固件
-   * - ``/usr/lib/firmware/amdgpu/ip_discovery.bin``
-     - 指向 ``mi300_discovery`` 的符号链接
-   * - ``/lib/systemd/system/cosim-gpu-initialize.service``
-     - 开机初始化服务单元
-   * - ``/usr/local/bin/cosim-gpu-initialize.sh``
-     - 初始化脚本：写 ROM、链接固件、加载驱动并校验
+   * - ``/etc/profile.d/cosim-rocm.sh``
+     - 软件栈环境变量（如 ``ROCM_PATH`` 与 ``PATH``）
+   * - ``/etc/ld.so.conf.d/cosim-rocm.conf``
+     - ROCm 动态库搜索路径（由 ``ldconfig`` 生效）
+   * - ``/etc/modprobe.d/99-cosim-blacklist-amdgpu.conf``
+     - 开机禁用自动加载 ``amdgpu``，推迟至运行时设备初始化
    * - ``/lib/modules/$(uname -r)/updates/dkms/amdgpu.ko.zst``
-     - ROCm 7.0 DKMS amdgpu 内核模块
+     - DKMS amdgpu 内核模块（Ubuntu 镜像）
+   * - ``$COSIM_DEVICE_DIR``\ （运行时 9p 挂载）
+     - 由 ``device.toml [guest]`` 注入的设备 ROM、固件与 ``initialize.sh``
 
 gem5 MI300X 模型源码
 --------------------
@@ -231,9 +226,6 @@ gem5 配置、Python 组件与 QEMU 接口
    * - ``COSIM_STDIN_LIFELINE``
      - 标准输入关闭时结束会话
      - ``scripts/host/dev.sh`` 设为 ``1``
-   * - ``COSIM_RUN_ID``
-     - 遗留 shell launcher 的会话标识，用于派生 socket 与共享内存名
-     - 由 ``scripts/host/cosim_launch.sh`` 生成
    * - ``GPU_APP_BUILD_IMAGE``
      - 客户机 GPU 测试程序的编译镜像
      - ``ghcr.io/third_party/gem5/gpu-fs:latest``
@@ -243,13 +235,13 @@ gem5 配置、Python 组件与 QEMU 接口
 
 路径与文件清单来自仓库当前布局；新增或移动文件时同步更新本页：
 
-- 构建产物路径由 ``justfile`` 与 ``scripts/host/build.sh`` 决定。
+- 构建产物路径由 ``justfile`` 与 ``resources/simulators/<name>/build.py`` 决定。
 
 - 会话路径与保留名由 ``crates/cosim-runtime/src/layout.rs`` 决定。
 
-- 客户机文件路径由镜像 recipe 的 ``provision.yml`` 与 ``files/`` 决定。
+- 客户机镜像文件由镜像 recipe 的 ``provision.yml`` 决定；设备运行时资产由 ``resources/devices/<category>/<device>/device.toml`` 决定。
 
-- 环境变量由 ``justfile``、``scripts/host/dev.sh``、``scripts/host/cosim_launch.sh`` 与 ``crates/cosim-runtime/src/env.rs`` 定义。
+- 环境变量由 ``justfile``、``scripts/host/dev.sh`` 与 ``crates/cosim-runtime/src/env.rs`` 定义。
 
 核对命令：
 
@@ -266,7 +258,7 @@ gem5 配置、Python 组件与 QEMU 接口
 
 - 客户机驱动参数：:doc:`guest_parameters`
 
-- 遗留 shell launcher 参数：:doc:`legacy_launcher_flags`
+- 模拟器与设备配方：:doc:`simulator_device_recipes`
 
 - 安装与构建：:ref:`gs-install`
 

@@ -5,41 +5,40 @@
 Simulator and device recipes
 ============================
 
-Simulator recipes own tool builds and a generic execution entry. Device recipes
-own model selection, parameters and launch contracts. Machines own device instances
-and connections. vHost images remain under :ref:`ref-vhost-image-recipe`.
+A machine composes a vHost and device instances. A simulator can implement several
+devices, and a device can have several simulator implementations. Selecting a
+simulator does not select a device model or a guest image.
 
 Directories and ownership
 -------------------------
 
-.. code-block:: text
+.. list-table::
+   :header-rows: 1
 
-   resources/
-     images/recipes/ubuntu/24.04/x86_64/rocm/7.0/
-     vhosts/qemu.yaml
-     device_simulators/
-       builder.py
-       recipe.py
-       cli.py
-       gem5/
-         recipe.toml
-         run.py
-     devices/gpu/mi300x/
-       device.toml
-       gem5.yaml
-       gem5.py
-     machines/single-gpu.yaml
+   * - Resource
+     - Owns
+   * - ``resources/vhosts/``
+     - Guest machine and connection contract, executable targets and boot settings.
+   * - ``resources/simulators/<name>/``
+     - Source, build implementation, runtime entry and model input interface.
+   * - ``resources/devices/<category>/<device>/``
+     - Identity, model data, firmware, device initialization and parameter constraints.
+   * - ``resources/images/recipes/``
+     - OS, kernel, packages, provisioning inputs and exported image files.
+   * - ``tests/recipes/``
+     - Workloads, guest execution and result expectations.
 
-``vhosts/qemu.yaml`` owns the QEMU vHost launch contract. ``gem5.yaml`` owns
-MI300X's gem5 launch contract. QEMU device models keep their device parameters
-in their own device configuration; they do not belong in the vHost configuration.
-Simulator identifiers name a tool (``gem5``); device recipe identifiers name
-``category/model/backend`` (``gpu/mi300x/gem5``).
+The QEMU simulator build is shared by vHosts and QEMU device models. MI300X and
+MI455X are device resources; neither is a property of the common builder. A
+machine selects the device implementation and image explicitly. The guest driver
+must understand the selected device.
 
 Simulator recipes
 -----------------
 
-``device_simulators/gem5/recipe.toml`` uses ``schema = 1`` and these required fields:
+``resources/simulators/<name>/recipe.toml`` uses ``schema = 1``. Simulator
+identifiers contain 1 to 48 ASCII letters, digits, underscores or hyphens; there
+is no common list of backend names.
 
 .. list-table::
    :header-rows: 1
@@ -47,141 +46,153 @@ Simulator recipes
    * - Field
      - Meaning
    * - ``source.path``
-     - Workspace source path: ``third_party/gem5``. The gitlink pins its revision.
-   * - ``build.config``
-     - gem5 capability build configuration: ``VEGA_X86``.
-   * - ``build.binary``
-     - Output filename: ``gem5.opt``.
+     - Workspace-relative source directory. A submodule gitlink or an in-repository source tree identifies its revision.
+   * - ``build.entry``
+     - Python implementation in this simulator directory.
+   * - ``build.config`` / ``build.binary``
+     - Backend-defined build configuration and primary output filename. The filename may use ``{host_arch}``.
+   * - ``build.output``
+     - Optional output directory under ``build/``. Otherwise the directory is ``build/<name>/<host_arch>/<config>/``.
+   * - ``build.arguments`` / ``build.inputs`` / ``build.files``
+     - Default compiler arguments, additional build inputs in the simulator directory, and additional output files or directories (with a trailing ``/``).
    * - ``runtime.entry``
-     - Entry filename in the simulator directory: ``run.py``.
+     - Optional runtime entry in the simulator directory. Native executables can receive model files directly.
+   * - ``runtime.binary`` / ``runtime.needs_source`` / ``runtime.shutdown``
+     - Optional runtime interpreter (such as ``python3``), whether runtime requires the source tree, and shutdown mode (``lifeline`` or ``poweroff``).
 
-The build output is ``build/gem5/<host-architecture>/VEGA_X86/``.
-``GEM5_BUILD_DIR`` may select another directory under the workspace's ``build/``.
-``VEGA_X86`` is a gem5 build configuration, separate from the QEMU guest ISA and
-from the host architecture used to compile the executable.
+Build
+~~~~~
 
-``run.py --model-config <device-yaml>`` loads the selected recipe and its Python
-model. The model exports ``add_arguments(parser, recipe)`` and ``build(args)``;
-the latter returns a gem5 ``Root``. The generic entry owns ``m5.instantiate`` and
-the simulation event loop. The MI300X model constructs the GPU, Ruby/TLB and bridge
-objects plus the minimal gem5 System scaffolding; QEMU runs the guest CPU and OS.
+The common builder loads ``build.entry`` and calls
+``build(recipe, output, jobs, arguments, targets)``. The backend owns the build
+system and interprets output targets. gem5 uses SCons; rocjitsu uses CMake; QEMU
+configures all required guest executable targets in one build. Device model
+files are runtime inputs and are excluded from simulator compilation keys.
+
+.. code-block:: bash
+
+   just build-simulator gem5 1
+   just build-simulator rocjitsu
+   just build-simulator qemu 4 --target=qemu-system-riscv64
+   just run-simulator-recipe rocjitsu
+
+Builds use ``scripts/host/dev.sh``. ``COSIM_ENV=host`` and
+``COSIM_ENV=container`` select the execution environment. ``build-gem5``,
+``build-rocjitsu`` and ``build-qemu`` are named command shortcuts using the same
+recipe implementations. ``GEM5_BUILD_DIR`` remains a legacy gem5 shortcut;
+the generic build command accepts ``--output``.
+
+Launch
+~~~~~~
+
+A device recipe's ``runtime.command`` renders the argument array. ``config`` is
+its device YAML, ``entry`` is the optional simulator entry, and ``model_file`` is
+the selected device-owned model input. A native backend can use ``model_file``
+directly without a wrapper. ``runtime.binary`` selects the executed program,
+including an interpreter when necessary.
+
+The launcher derives ``COSIM_SIMULATOR_BINARY`` from the simulator build recipe.
+An interpreter-based entry uses it to find the compiled implementation.
+gem5 executes its entry with the gem5 executable; that entry owns instantiation
+and the event loop. rocjitsu's Python entry combines the model JSON with PCI
+identity and executes the compiled simulator.
+
+Model input
+~~~~~~~~~~~
+
+The device recipe's ``model`` field selects a real file in the device directory.
+The simulator interprets it. gem5 model modules export
+``add_arguments(parser, recipe)`` and ``build(args)``. rocjitsu consumes JSON; its entry reads the device-owned YAML model and
+generates that JSON while ``device.toml`` owns PCI IDs.
+The runtime writes the combined JSON into the session's device directory, so
+its effective configuration is retained with the logs.
 
 Device recipes
 --------------
 
-``device.toml`` uses ``schema = 1``; its ``pci`` table owns shared PCI identity
-and the ROM path. ``gem5.yaml`` uses topology document ``version: 1`` and contains
-both a ``recipe`` mapping and the existing ``templates`` aliases:
+``device.toml`` uses ``schema = 1``. Its ``[pci]`` table owns shared identity
+and the ROM path; optional ``[compute]`` declares target ISA and build flags
+(``isa``, ``hipflags``); optional ``[guest]`` declares the runtime guest
+initialization script (``initialize``), firmware/config files (``files``) and
+environment variables to unset (``unset``). The implementation YAML uses
+topology ``version: 1`` and a ``recipe`` mapping:
 
 .. list-table::
    :header-rows: 1
 
-   * - Recipe field
+   * - Field
      - Meaning
    * - ``simulator``
-     - Tool recipe reference: ``gem5``.
-   * - ``kind``
-     - Device launch contract: ``gem5-mi300x``.
+     - Reference to the simulator build/runtime recipe.
+   * - ``kind`` / ``runtime.command`` / ``ready_log``
+     - Launch arguments and readiness contract.
    * - ``model``
-     - Python assembly module in the device directory: ``gem5.py``.
-   * - ``ready_log``
-     - Readiness log marker template.
-   * - ``runtime.command``
-     - MiniJinja template producing a JSON argument array; see :ref:`ref-device-adapters`.
+     - Model input filename in this device directory.
    * - ``defaults``
-     - Device defaults: VRAM, MSI-X vectors and guest driver hints.
-   * - ``parameters``
-     - Exposed defaults and constraints. ``integer`` has ``default``, ``min`` and
-       ``max``; ``string-list`` has a string-array ``default``. Unknown names fail.
-   * - ``requirements``
-     - ``memory_map`` requires a vHost map. ``regions`` names the required memory
-       regions and their ``power_of_two`` constraints.
+     - Instance defaults, including regions and guest hints.
+   * - ``parameters`` / ``requirements``
+     - Allowed overrides and constraints on parameters, memory maps and regions.
 
-Composition applies identity, backend defaults, then machine instance overrides.
-Final values must satisfy the recipe constraints. PCI identity, entry and selected
-model configuration cannot be replaced by an instance. Recipe paths reject parent
-traversal and symlinks escaping the selected library or model directory.
-The rendered command receives the simulator ``entry`` and the device YAML as
-``config``. Exposed CU and VRAM defaults also feed the model's direct CLI defaults.
+The optional ``checks`` mapping belongs to the concrete device implementation.
+``checks.commands`` lists native command argument arrays, and ``checks.sources``
+declares their source/file dependencies. CI executes them through the selected
+development environment once per device implementation/configuration, with ``COSIM_DEVICE_CONTEXT``
+containing the resolved device JSON. Two devices sharing a simulator do not
+inherit each other's model checks. Instance overrides cannot remove these checks.
+
+Composition applies identity, implementation defaults and machine overrides.
+Instances cannot replace identity or recipe-selected entry/model files. Paths
+reject parent traversal and escaping symlinks. Different devices can reference
+the same simulator while keeping separate model files and identities. Each
+instance still launches its own process; build dependencies are deduplicated.
 
 Selection and builds
 --------------------
 
-.. code-block:: yaml
-
-   devices:
-     - id: gpu0
-       recipe: gpu/mi300x/gem5
-       host_arch: x86_64
-       memory_regions: [{name: vram, size: 8G}]
-       args: {num_compute_units: 4}
-
-``host_arch`` selects a native executable build for ``x86_64`` or ``aarch64`` and
-defaults to the launcher's host architecture. ``runtime.binary`` permits an
-explicit executable override. ``use: mi300x`` and ``use: mi300x-aarch64`` remain
-aliases in ``gem5.yaml``. Current machine recipes start one process per GPU.
-The MI300X assembly can construct multiple GPUs within one process using its
-direct CLI; shared-pool mode currently requires one GPU. Cross-simulator device
-interconnects and new process grouping are outside this split.
+The Rust resolver expands imports and templates. ``inspect`` exposes that same
+result to the build and CI planners, without checking assets or launching:
 
 .. code-block:: bash
 
-   just run-simulator-recipe
-   just dev-image
-   just build-gem5
-   just test-simulator-recipes
-   just check-cosim
+   just run-cli inspect resources/machines/ubuntu-mi455x.yaml
+   just build-all --machine resources/machines/ubuntu-mi455x.yaml --dry-run
+   just build-all --machine resources/machines/ubuntu-mi455x.yaml
 
-``builder.py`` runs SCons through ``just build-gem5``. ``COSIM_ENV`` selects
-native or shared development-container execution. The legacy launcher runs the
-mounted binary, source libraries and device configuration in ``cosim-dev``;
-there is no separate gem5 runtime image. The Rust launcher also runs natively or
-as a whole inside that development container. Changing model configuration does
-not require rebuilding gem5. CI transfers one development image with its exact
-identity, the binary and checksums; its build key excludes runtime model files.
+``build-all`` without arguments prompts for backends discovered from simulator
+recipes and then for a matching machine selection. Outside a terminal, provide
+``--machine``. Several ``--machine`` arguments combine dependencies. The preview includes the
+source modules inferred from boot files, disks, device ROM/model references and
+simulator/image declarations, including image-free machines. Backend
+names can optionally constrain the selection, for example
+``just build-all gem5 rocjitsu --machine <first> --machine <second>``.
+The planner initializes selected source modules and builds each simulator once
+for the union of required outputs, followed by the selected guest images.
+Workload compilation belongs to test recipes and is separate from system builds.
 
 Using rocjitsu
 --------------
 
-The ``resources/machines/ubuntu-mi455x.yaml`` topology pairs rocjitsu's
-MI455X with the ``ubuntu/24.04/x86_64/rocm/10.3`` image recipe. The disk
-boots Ubuntu's pinned kernel with AMD's DKMS driver built from the vendor
-package. QEMU uses the simulated ATOM ROM at
-``resources/devices/gpu/mi455x/mi455x.rom``. The image uses the matching
-IP discovery table from the device directory and supplies simulated IMU
-metadata. The table was generated with ``rj-ip-discovery gfx1250``
-from the pinned rocjitsu source.
-
-Build on x86_64 Linux with KVM, CMake 3.28 or newer, Ninja, and GCC 13
-or Clang 16 or newer. The Host Python environment needs Python 3.11 or
-newer and PyYAML (Ubuntu package ``python3-yaml``).
-``just dev-submodules`` initializes the pinned ``ROCm/rocm-systems`` checkout.
-The build uses the pinned source in
-``third_party/rocm-systems/emulation/rocjitsu``.
+``resources/machines/ubuntu-mi455x.yaml`` composes the MI455X device implemented
+by rocjitsu with the ``ubuntu/24.04/x86_64/rocm/10.3`` guest image. This is a
+machine choice, not a backend-to-image rule. MI455X discovery tables,
+initialization script and IMU generator are declared in
+``resources/devices/gpu/mi455x/device.toml`` under ``[guest]`` and injected at
+runtime so OS images remain device-free.
 
 .. code-block:: bash
 
-   git submodule update --init --recursive third_party/qemu
-   git submodule update --init third_party/rocm-systems
-   just build-all --backend rocjitsu
+   just build-all --machine resources/machines/ubuntu-mi455x.yaml
    just run-topology resources/machines/ubuntu-mi455x.yaml
-
-Run the six HIP regression workloads on the built disk:
-
-.. code-block:: bash
-
-   just test-rocm-regression build/mi455x-regression \
+   just test-regression build/mi455x-regression \
        build/images/ubuntu/24.04/x86_64/rocm/10.3 \
-       ubuntu/24.04/x86_64/rocm/10.3 --backend rocjitsu
+       ubuntu-mi455x
 
-The build places ``rocjitsu``, ``rj-ip-discovery`` and the upstream
-``gfx1250_mi455x.json`` profile in
-``build/rocjitsu/<host-architecture>/Release/``. The ``run.py`` entry
-executes rocjitsu with the selected profile. To use a prebuilt VFIO-user
-executable, set the device's ``runtime.env.ROCJITSU_BINARY`` to its
-absolute path and place its matching profile in the build directory. The
-recipe uses the command and log format from
-`upstream revision ba26a04 <https://github.com/ROCm/rocm-systems/tree/ba26a04b852519fc840a0af7ebd74e3b91ec30f2/emulation/rocjitsu>`_.
+The selected source is the pinned ``third_party/rocm-systems`` submodule.
+The build uses ``emulation/rocjitsu`` and writes the executable under
+``build/rocjitsu/<host_arch>/Release/``. The MI455X model YAML lives in the
+resource directory, with the upstream MIT notice in ``docs/NOTICE.md``; it is not
+copied from the build tree at runtime. CMake/toolchain requirements belong to
+the simulator implementation and are supplied by the shared development image.
 
 Related pages
 -------------
@@ -189,4 +200,4 @@ Related pages
 - vHost images: :doc:`vhost_image_recipe`
 - Launch contracts: :doc:`device_adapters`
 - Topology fields: :doc:`topology_schema`
-- Device catalog: :ref:`topo-devices`
+- CI and test recipes: :ref:`contrib-ci`

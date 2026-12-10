@@ -1,6 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 # Requires QEMU built with --enable-vfio-user-server (just build-qemu).
 version: 1
+kinds:
+  qemu-device:
+    role: device
+    model: qemu
+    qmp: true
+    command: |
+      {% set dev_id = args.device.id | default("device0") %}
+      {% set device = dict(args.device, id=dev_id) %}
+      {% set server = {
+        "qom-type": "x-vfio-user-server",
+        "id": "vfio0",
+        "socket": {"type": "unix", "path": socket},
+        "device": dev_id
+      } %}
+      {{ ([
+        "-machine", "x-remote,vfio-user=on,auto-shutdown=off",
+        "-nodefaults",
+        "-display", "none",
+        "-qmp", "unix:" ~ (qmp | replace(",", ",,")) ~ ",server=on,wait=off",
+        "-device", device | tojson,
+        "-object", server | tojson
+      ] + (args.extra | default([]))) | tojson }}
 templates:
   qemu-edu:
     kind: qemu-device

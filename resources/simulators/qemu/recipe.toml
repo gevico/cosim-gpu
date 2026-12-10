@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+
+[source]
+path = "third_party/qemu"
+
+[build]
+entry = "build.py"
+config = "default"
+output = "build/qemu"
+binary = "qemu-system-{host_arch}"
+files = [
+    "qemu-img",
+    "qemu-io",
+    "pc-bios/",
+    "qemu-bundle/usr/local/share/qemu/",
+]
+
+[runtime]

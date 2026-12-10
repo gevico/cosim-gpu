@@ -36,6 +36,10 @@ def main() -> int:
     inspect.add_argument("recipe")
     inspect.add_argument("--json", action="store_true")
     inspect.add_argument("--write-verification-cache", action="store_true")
+    inspect.add_argument(
+        "--runtime", action="store_true",
+        help="verify the built bundle and warn about changed build inputs",
+    )
     key = commands.add_parser("key", help="print the recipe build identity")
     key.add_argument("recipe")
     validate = commands.add_parser(
@@ -71,6 +75,7 @@ def main() -> int:
                 workspace,
                 arguments.recipe,
                 cache_verification=arguments.write_verification_cache,
+                runtime=arguments.runtime,
             )
             if arguments.json:
                 print(json.dumps(state, sort_keys=True))

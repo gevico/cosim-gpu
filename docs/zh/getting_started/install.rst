@@ -5,105 +5,91 @@
 安装与构建
 ==========
 
-本页给出获取源码、初始化子模块并构建 QEMU、gem5、客户机资产和 Rust launcher
-的默认命令。主机依赖与容器差异见 :doc:`platforms/linux` 与
-:doc:`platforms/container`。
+选择机器配置后，构建其 vHost、设备模拟器和客户机镜像。
+Host 依赖见 :doc:`platforms/linux` 与 :doc:`platforms/container`。
 
-获取源码与子模块
-----------------
+源码与子模块
+------------
 
 .. code-block:: bash
 
    git clone https://github.com/gevico/cosim-gpu.git
    cd cosim-gpu
-   just dev-submodules
 
-``just dev-submodules`` 初始化 ``qemu``、``gem5``、``gem5-resources`` 和
-``rocm-systems`` 子模块。QEMU 与 gem5 的源码分别由各自子模块提供，联合仿真不额外打补丁。
+构建命令仅初始化所选资源引用的源码模块。需要完整初始化时，可显式执行
+``git submodule update --init``，初始化所有已声明的模拟器与镜像源码依赖。
 
 选择构建环境
 ------------
 
-构建 recipe 通过 ``scripts/host/dev.sh`` 在主机或临时开发容器中执行，由环境变量
-``COSIM_ENV`` 选择：Linux 默认 ``host``，其他系统默认 ``container``。
+模拟器与 Rust 构建统一经过 ``scripts/host/dev.sh``。Linux 默认在 Host 执行，
+其他系统默认在临时开发容器中执行。
 
 .. code-block:: bash
 
-   just dev-image                  # 非 Linux 主机或缺少构建依赖时执行一次
-   export COSIM_ENV=container      # 让后续构建在容器中进行
+   just dev-image
+   export COSIM_ENV=container
 
-开发容器的内容、挂载方式与限制见 :doc:`platforms/container`。
+原生构建使用 ``COSIM_ENV=host``。容器内容与挂载见 :doc:`platforms/container`。
+客户机镜像构建还需要 Host 提供所选镜像配方要求的设施。
 
-一键构建
---------
+构建完整系统
+------------
 
 .. code-block:: bash
 
    just build-all
 
-``just build-all`` 默认选择 gem5 后端，依次执行下列 recipe：
+在终端中，该命令从模拟器配方发现后端选项，再询问机器配置。
+机器决定具体设备、客户机镜像和可执行目标。多个设备使用同一模拟器时共享构建，
+vHost 与 QEMU 设备模型也共享 QEMU 构建。
 
-.. list-table::
-   :header-rows: 1
+显式选择适用于非交互环境，也可先查看计划：
 
-   * - recipe
-     - 产物
-   * - ``just build-qemu``
-     - ``build/qemu/qemu-system-x86_64``，带 ``vfio-user-pci`` 与 KVM 支持；同时生成 ``qemu-img`` 与 ``qemu-io``
-   * - ``just build-gem5``
-     - ``build/gem5/<arch>/VEGA_X86/gem5.opt``
-   * - ``just build-disk``
-     - ``build/rocm-local-installed/{disk,kernel}``
-   * - ``just build-gpu-app``
-     - ``build/apps/square/square.default``
-   * - ``just build-cosim``
-     - Rust ``cosim`` launcher
+.. code-block:: bash
 
-客户机镜像构建需要 QEMU，GPU 应用构建在独立的 GPU 容器中进行。
+   just build-all --machine resources/machines/ubuntu-mi455x.yaml --dry-run
+   just build-all --machine resources/machines/ubuntu-mi455x.yaml
+   just build-all --machine resources/machines/single-gpu.yaml
 
-使用 ``just build-all --backend rocjitsu`` 构建 MI455X 后端及其 vHost 镜像。
-源码目录与构建要求见 :ref:`ref-simulator-device-recipes`。
+重复 ``--machine`` 可组合多个配置。还可以在机器参数前用 ``gem5 rocjitsu``
+等后端名约束设备选择，但仅指定后端并不能唯一决定客户机镜像。
+计划构建 Rust 启动器、所选模拟器与镜像；工作负载在执行测试时由测试配方编译。
 
 分步构建
 --------
 
-首次构建耗时长，可以按组件重试：
-
 .. code-block:: bash
 
-   just build-qemu                 # 使用全部 CPU
-   just build-qemu 4               # 限制并行任务数
-   just build-qemu 4 riscv64       # 同时构建 RISC-V 客户机可执行文件
-   just build-gem5                 # 使用全部 CPU
-   just build-gem5 1               # 链接阶段内存不足时限制并行度
-   just build-disk                 # 需要 /dev/kvm、QEMU 与约 60 GB 空间
-   just build-cosim
+   just build-simulator gem5 1
+   just build-simulator rocjitsu
+   just build-simulator qemu 4 --target=qemu-system-riscv64
+   just build-guest-image ubuntu/24.04/x86_64/rocm/7.0
 
-``just build-gem5`` 的并行度默认等于 CPU 核数；被 OOM 杀死时把并行度降到 1。
+``build-simulator`` 接收并行数与后端构建参数。gem5 链接内存不足时，将并行数降为 1。
 
-QEMU 的可选目标参数选择客户机 ISA：``x86_64``、``aarch64`` 或 ``riscv64``。
-它与选择编译 Host/容器架构的 ``COSIM_HOST_ARCH`` 分开。原生可执行文件继续提供
-KVM 与 vfio-user，额外的客户机目标使用 TCG；二者共用 ``build/qemu/`` 及其中的
-``qemu-img`` / ``qemu-io``。切换目标时根据 QEMU 已记录的目标列表重新配置构建。
+QEMU 的可选目标参数选择客户机 ISA，与选择 Host/容器架构的 ``COSIM_HOST_ARCH`` 独立。
+原生与所选客户机的可执行程序共享 ``build/qemu/``、``qemu-img`` 和 ``qemu-io``。
+``build-all`` 从所选机器推导完整的目标集合，无需分别调用多次 QEMU 构建。
 
-客户机资产
+客户机产物
 ----------
 
-``just build-disk`` 产出的内核与磁盘是成对的，必须一起使用。镜像内容、构建
-流程、产物清单与校验方式见 :doc:`guest_image`。
+镜像输出到 ``build/images/<recipe-id>/``。配方可以导出独立内核，也可以从磁盘中的内核引导。
+应使用匹配的 bundle 与 manifest，详见 :doc:`guest_image` 和 :ref:`ref-vhost-image-recipe`。
+磁盘空间和加速设施要求取决于所选配方。
 
-验证构建结果
-------------
+验证构建
+--------
 
 .. code-block:: bash
 
-   just run-cli validate resources/machines/single-gpu.yaml \
+   just export json resources/machines/ubuntu-mi455x.yaml
+   just check-topology resources/machines/ubuntu-mi455x.yaml --assets
+   just test-python
 
-   ls -l build/qemu/qemu-system-x86_64
-   ls -l build/gem5/*/VEGA_X86/gem5.opt
-   ls -l build/rocm-local-installed/disk build/rocm-local-installed/kernel
-
-``validate`` 只检查拓扑与 vHost；带 ``--assets`` 时还会检查本机输入文件。
+``export json`` 解析元数据，不读取构建产物；``check-topology --assets`` 检查所选本地输入文件。
+运行配置中的测试是独立步骤，构建成功本身不能证明客户机工作负载通过。
 
 相关页面
 --------
@@ -112,4 +98,4 @@ KVM 与 vfio-user，额外的客户机目标使用 TCG；二者共用 ``build/qe
 - :doc:`first_session`
 - :doc:`platforms/linux`
 - :doc:`platforms/container`
-- :ref:`产物、路径与源码地图 <ref-files-and-artifacts>`
+- :ref:`ref-simulator-device-recipes`

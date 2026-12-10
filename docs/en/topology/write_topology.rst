@@ -22,7 +22,12 @@ A topology document is always ``version: 1`` and may contain ``imports``, ``temp
      - devices/pci/qemu-edu.yaml
    machines:
      - id: m0
-       vhost: {use: vhost-x86-rocm, memory: 32G}
+       vhost:
+         use: vhost-x86
+         image: ubuntu/24.04/x86_64/rocm/7.0
+         root_bus: virtio
+         cmdline: "console=ttyS0 root=/dev/vda1 rw nokaslr modprobe.blacklist=amdgpu"
+         memory: 32G
        devices:
          - {use: mi300x, count: 2}
          - {use: qemu-edu, count: 2}
@@ -147,13 +152,13 @@ Validating, previewing and running
 .. code-block:: bash
 
    # Check structure, identifiers and memory layout; --assets also checks local files
-   just run-cli validate resources/machines/gpu-8.yaml  --assets
+   just check-topology resources/machines/gpu-8.yaml  --assets
    # Print executables, arguments, environment, readiness probes, memory layout and disk targets
    just run-topology resources/machines/mixed-models.yaml --dry-run
    # Print a Mermaid graph of machines and vfio-user edges
-   just run-cli graph resources/clusters/cluster-4x8.yaml
+   just export mermaid resources/clusters/cluster-4x8.yaml
    # Print the JSON Schema of the format
-   just run-cli schema
+   just export schema
    # Start a session
    just run-topology resources/machines/single-gpu.yaml
 
